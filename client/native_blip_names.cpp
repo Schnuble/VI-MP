@@ -50,7 +50,7 @@ const char* submit(int handle, const char* text) {
         reinterpret_cast<Lock>(base + kLock)(guard);
         __try {
             void* blip = reinterpret_cast<Lookup>(base + kLookup)(handle);
-            if (blip) {
+            if (blip && *reinterpret_cast<const int*>(static_cast<unsigned char*>(blip) + 0x140) == handle) {
                 reinterpret_cast<Make>(base + kMake)(label, text, true);
                 __try {
                     reinterpret_cast<Apply>(base + kApply)(blip, label);
@@ -80,6 +80,7 @@ const char* init(uintptr_t image, uint32_t build) {
     if (!matches(image, kApply,  "\x56\x57\x53\x48\x83\xEC\x20\x8A\x81\x4B\x01\x00")) return "apply at 0xC1B770";
     if (!matches(image, kFree,   "\x56\x48\x83\xEC\x20\x31\xD2\x48\x89\xCE")) return "free at 0xC1B950";
     if (!matches(image, 0x44BC69F, "\x48\x8D\x3D\x3A\x7E\x61\x06")) return "lock reference at 0x44BC69F";
+    if (!matches(image, 0x2A58495, "\x89\x8E\x40\x01\x00\x00")) return "handle field at 0x2A58495";
     base = image;
     return nullptr;
 }

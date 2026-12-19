@@ -149,22 +149,41 @@ end
   `bad value`, `bad control id`, `too many controls`, `too many peds` (128 held at once), `unsupported` (not the game
   build VI:MP knows: nothing is read or written).
 
-### Custom blip names (client Lua)
+### Map blips (client Lua)
 
-`SetBlipCustomName(handle, text)` submits a literal name for an existing script blip to the game.
-Call it after setting the sprite and modifiers. The game decides where the blip appears, whether it
-can be selected and whether its category is in the legend. The name is local to this client.
+Start with a handle from `BlipAddForCoords`, `BlipAddForEntity` or `BlipAddForStyle` in this
+resource. Set the sprite and modifiers first. These extensions are local to the current client.
+Check for each function if the resource also runs on earlier clients.
 
 ```lua
--- Given a handle returned by BlipAddForCoords:
-if SetBlipCustomName then
-    local ok, reason = SetBlipCustomName(handle, "Coffee shop")
-    if not ok then print(reason) end
+local function addBank(x, y, z)
+    local pin = BlipAddForCoords(0x50E51B78, x, y, z)
+    if not pin or pin <= 0 or not DoesBlipExist(pin) then return end
+    SetBlipSprite(pin, 0x8A7166BC, false)
+    if SetBlipCustomName then
+        local ok, reason = SetBlipCustomName(pin, "Harbour Bank")
+        if not ok then print(reason) end
+    end
+    if SetBlipIconScale then SetBlipIconScale(pin, 1.5) end
+    if SetBlipInLegend then SetBlipInLegend(pin, true) end
+    return pin
 end
+
+-- Later, remove the marker with RemoveBlip(Citizen.PointerValueIntInitialized(pin)).
 ```
 
-Returns `true` when the game accepts the update, which it may apply later. Otherwise returns
-`false, reason`. A resource can still use the game's existing text keys on clients without this feature.
+- `SetBlipCustomName(handle, text)` supplies a literal UTF-8 name for map selection and the legend.
+  The game decides whether a given style can be selected. A name alone does not insert a row.
+- `SetBlipIconScale(handle, factor)` scales the sprite on this blip. `1.0` restores its native size.
+  Repeating a value does not compound it. This is separate from the game's area scale.
+- `SetBlipInLegend(handle, true)` requests an entry in the pause map's Personal list and adds
+  the key needed to draw and select the marker there. Pass `false` to undo this resource's
+  registration without deleting the blip. Existing game entries and the original style remain.
+  The game decides the order and can still show the blip under other filters.
+
+Each call returns `true` when accepted, or `false, reason`. The game can defer changes.
+Call once after setup. The client reapplies scale and legend options for up to six ticks after
+a change to allow for deferred sprites. Remove your blips as usual when stopping the resource.
 
 | Reason | Meaning |
 |---|---|
@@ -172,6 +191,13 @@ Returns `true` when the game accepts the update, which it may apply later. Other
 | `invalid_text` | Use 1–64 bytes of UTF-8. Empty or space-only text, control characters, line and paragraph separators, double quotes and tildes are rejected. |
 | `unsupported` | The build or function checks failed, or a previous game call faulted. |
 | `blip_missing` | No script blip was found for this handle. |
+| `not_owned` | The handle was not created by this Lua resource. |
+| `invalid_scale` | Expected a finite number from 0.1 to 4.0 inclusive. |
+| `invalid_sprite` | The game's sprite has no usable dimensions. |
+| `invalid_visibility` | Expected a boolean. |
+| `map_unavailable` | The map registry is not ready. |
+| `invalid_styles` | The game's style list is unavailable. |
+| `registration_failed`, `removal_failed` | The requested list change could not be verified. |
 | `game_fault` | A game call faulted. Further requests are disabled for the session. |
 
 ### Resource drawing

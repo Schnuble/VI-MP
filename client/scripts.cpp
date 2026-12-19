@@ -21,6 +21,8 @@
 #include "scripts.h"
 #include "native_prompts.h"
 #include "native_blip_names.h"
+#include "blip_legend.h"
+#include "blip_scale.h"
 #include "voice.h"
 #include "filecache.h"
 #include "cs.h"
@@ -81,7 +83,16 @@ const NativeDef kNatives[] = {
 };
 constexpr size_t kNativeCount = sizeof kNatives / sizeof kNatives[0];
 
+struct BlipOptions {
+    blip_legend::Membership legend;
+    bool visible = false;
+    float scale = 0;
+    unsigned retries = 0;
+};
+
 struct Vm {
+    std::map<int, BlipOptions> blips;
+    bool pendingBlips = false;
     std::string name;
     lua_State* L = nullptr;
     std::map<std::string, std::string> kvp;
@@ -978,7 +989,55 @@ bool refusedNative(uint64_t id) {
     return false;
 }
 
-int callTyped(lua_State* L, const NativeDef* d, int first) {
+void forgetBlip(Vm* vm, int handle) {
+    auto it = vm->blips.find(handle);
+    if (it == vm->blips.end()) return;
+    auto& membership = it->second.legend;
+    if (membership.added || membership.tagged) blip_legend::set(handle, false, membership);
+    vm->blips.erase(it);
+}
+
+// A blip can disappear in the game or be removed by another resource. The low
+// byte is a generation and can wrap. A new allocation owns the entire slot.
+void rememberBlip(Vm* owner, int handle) {
+    const int slot = handle & ~0xFF;
+    for (auto& vm : g_vms) {
+        auto it = vm->blips.lower_bound(slot);
+        if (it == vm->blips.end() || (it->first & ~0xFF) != slot) continue;
+        if (it->first == handle) vm->blips.erase(it);  // never edit the new instance
+        else forgetBlip(vm.get(), it->first);
+    }
+    owner->blips.try_emplace(handle);
+}
+
+// The engine can queue a sprite or style change. Reapply the instance options
+// for a bounded number of frames, then stop looking at the blips.
+void queueBlip(Vm* vm, BlipOptions& options) {
+    if (!options.visible && !options.scale) {
+        options.retries = 0;
+        return;
+    }
+    options.retries = 6;
+    vm->pendingBlips = true;
+}
+
+void refreshBlips(Vm* vm) {
+    if (!vm->pendingBlips) return;
+    vm->pendingBlips = false;
+    for (auto it = vm->blips.begin(); it != vm->blips.end();) {
+        auto& [handle, options] = *it++;
+        if (!options.retries) continue;
+        const char* legend = options.visible ? blip_legend::set(handle, true, options.legend) : nullptr;
+        const char* scale = options.scale ? blip_scale::set(handle, options.scale) : nullptr;
+        if ((legend && !strcmp(legend, "blip_missing")) || (scale && !strcmp(scale, "blip_missing"))) {
+            forgetBlip(vm, handle);
+            continue;
+        }
+        if (--options.retries) vm->pendingBlips = true;
+    }
+}
+
+int callTyped(lua_State* L, const NativeDef* d, int first, Vm* owner = nullptr) {
     // Before anything is pushed or allocated, so the Lua error jumps over nothing.
     if (refusedNative(d->id)) return luaL_error(L, "%s is not available: it hangs the game with these arguments", d->name);
     if (setsWorld(d->name)) g_worldTouchedAt.store(GetTickCount64(), std::memory_order_relaxed);
@@ -1080,7 +1139,33 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
         }
         }
     }
+    int removed = 0;
+    if (owner && (d->id == 0xB8555AB50D3C3625ull || d->id == 0xC1E34A625065B4E0ull)
+            && nslots && slots[0].type == 'i' && lua_type(L, first) == LUA_TUSERDATA)
+        memcpy(&removed, slots[0].bytes, sizeof removed);
     const uint64_t* r = nativeCall();
+    if (removed > 0) {
+        int remaining;
+        memcpy(&remaining, slots[0].bytes, sizeof remaining);
+        if (!remaining)
+            for (auto& vm : g_vms) forgetBlip(vm.get(), removed);
+    }
+    if (owner) switch (d->id) {
+    case 0x09692FFDAAB262ACull:  // BlipAddForCoords
+    case 0x2591839EDC08B3D0ull:  // BlipAddForEntity
+    case 0x3D69D139C1A6C206ull:  // BlipAddForStyle
+        if (r && static_cast<int>(*r) > 0) rememberBlip(owner, static_cast<int>(*r));
+        break;
+    case 0xF812ADA38B08B2CDull:  // SetBlipSprite
+    case 0x665C250F429D2678ull:  // BlipAddStyle
+    case 0x67B53D6E12269B48ull:  // BlipSetStyle
+    case 0x40E921D099D2C9B5ull:  // BlipAddModifier
+    case 0xC2873E904FA62842ull: {  // BlipRemoveModifier
+        auto it = owner->blips.find(static_cast<int>(lua_tointeger(L, first)));
+        if (it != owner->blips.end()) queueBlip(owner, it->second);
+        break;
+    }
+    }
     char ret = d->ret;
     // ResultAsString() on a native whose result the table does not type.
     if (ret == 'a' && resultMarker(L, i) == 's') ret = 's';
@@ -1113,7 +1198,7 @@ int callTyped(lua_State* L, const NativeDef* d, int first) {
 
 int l_native(lua_State* L) {
     auto d = static_cast<const NativeDef*>(lua_touserdata(L, lua_upvalueindex(1)));
-    return callTyped(L, d, 1);
+    return callTyped(L, d, 1, static_cast<Vm*>(lua_touserdata(L, lua_upvalueindex(2))));
 }
 
 int l_result_marker(lua_State* L) {
@@ -1139,7 +1224,7 @@ int l_invoke(lua_State* L) {
     uint64_t id = static_cast<uint64_t>(luaL_checkinteger(L, 1));
     const NativeDef* d = findNativeById(id);
     if (!d) return luaL_error(L, "InvokeNative: unknown native 0x%016llx", static_cast<unsigned long long>(id));
-    return callTyped(L, d, 2);
+    return callTyped(L, d, 2, static_cast<Vm*>(lua_touserdata(L, lua_upvalueindex(1))));
 }
 
 // ---- resources and the host functions --------------------------------------------------------------
@@ -1607,17 +1692,52 @@ int h_player_ped(lua_State* L) {
     return 1;
 }
 
-// SetBlipCustomName(handle, text) takes literal UTF-8. Never pass a Lua string as a game script object.
-int l_blip_custom_name(lua_State* L) {
-    const auto handle = lua_type(L, 1) == LUA_TNUMBER ? lua_tointeger(L, 1) : 0;
-    size_t length = 0;
-    const char* text = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &length) : nullptr;
-    const char* error = handle <= 0 || handle > INT32_MAX ? "invalid_handle"
-                          : native_blip_names::set(static_cast<int>(handle), text, length);
+int blipResult(lua_State* L, const char* error) {
     lua_pushboolean(L, !error);
     if (!error) return 1;
     lua_pushstring(L, error);
     return 2;
+}
+
+int l_blip_legend(lua_State* L) {
+    Vm* vm = vmOf(L);
+    const auto id = lua_tointeger(L, 1);
+    if (id <= 0 || id > INT32_MAX || !lua_isinteger(L, 1)) return blipResult(L, "invalid_handle");
+    if (!lua_isboolean(L, 2)) return blipResult(L, "invalid_visibility");
+    const bool visible = lua_toboolean(L, 2) != 0;
+    auto it = vm->blips.find(static_cast<int>(id));
+    if (it == vm->blips.end()) return blipResult(L, "not_owned");
+    const char* error = blip_legend::set(it->first, visible, it->second.legend);
+    if (error && strcmp(error, "sprite_pending")) return blipResult(L, error);
+    it->second.visible = visible;
+    queueBlip(vm, it->second);
+    return blipResult(L, nullptr);
+}
+
+int l_blip_scale(lua_State* L) {
+    Vm* vm = vmOf(L);
+    const auto id = lua_tointeger(L, 1);
+    if (id <= 0 || id > INT32_MAX || !lua_isinteger(L, 1)) return blipResult(L, "invalid_handle");
+    float factor = static_cast<float>(lua_tonumber(L, 2));
+    if (lua_type(L, 2) != LUA_TNUMBER || !blip_scale::valid(factor)) return blipResult(L, "invalid_scale");
+    auto it = vm->blips.find(static_cast<int>(id));
+    if (it == vm->blips.end()) return blipResult(L, "not_owned");
+    const char* error = blip_scale::set(it->first, factor);
+    if (error && strcmp(error, "sprite_pending")) return blipResult(L, error);
+    it->second.scale = factor;
+    queueBlip(vm, it->second);
+    return blipResult(L, nullptr);
+}
+
+// SetBlipCustomName(handle, text) takes literal UTF-8. Never pass a Lua string as a game script object.
+int l_blip_custom_name(lua_State* L) {
+    Vm* vm = vmOf(L);
+    const auto handle = lua_tointeger(L, 1);
+    if (handle <= 0 || handle > INT32_MAX || !lua_isinteger(L, 1)) return blipResult(L, "invalid_handle");
+    if (!vm->blips.count(static_cast<int>(handle))) return blipResult(L, "not_owned");
+    size_t length = 0;
+    const char* text = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &length) : nullptr;
+    return blipResult(L, native_blip_names::set(static_cast<int>(handle), text, length));
 }
 
 // ---- the game's prompts (native_prompts.h) --------------------------------------------------------------
@@ -1674,7 +1794,8 @@ int h_native(lua_State* L) {
         return 1;
     }
     lua_pushlightuserdata(L, const_cast<NativeDef*>(d));
-    lua_pushcclosure(L, l_native, 1);
+    lua_pushlightuserdata(L, vmOf(L));
+    lua_pushcclosure(L, l_native, 2);
     return 1;
 }
 
@@ -2463,8 +2584,15 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
     }
     luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
-    lua_pushcfunction(L, l_blip_custom_name);
+    lua_pushlightuserdata(L, raw);
+    lua_pushcclosure(L, l_blip_custom_name, 1);
     lua_setglobal(L, "SetBlipCustomName");
+    lua_pushlightuserdata(L, raw);
+    lua_pushcclosure(L, l_blip_scale, 1);
+    lua_setglobal(L, "SetBlipIconScale");
+    lua_pushlightuserdata(L, raw);
+    lua_pushcclosure(L, l_blip_legend, 1);
+    lua_setglobal(L, "SetBlipInLegend");
     const std::pair<const char*, lua_CFunction> drawFns[] = {
         {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
     };
@@ -2475,7 +2603,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     }
     // Citizen.InvokeNative and its result markers.
     lua_getglobal(L, "Citizen");
-    lua_pushcfunction(L, l_invoke);
+    lua_pushlightuserdata(L, raw);
+    lua_pushcclosure(L, l_invoke, 1);
     lua_setfield(L, -2, "InvokeNative");
     const std::pair<const char*, char*> markers[] = {{"ResultAsInteger", &kResInt}, {"ResultAsFloat", &kResFloat},
                                                      {"ResultAsString", &kResString}, {"ResultAsVector", &kResVector},
@@ -2593,6 +2722,7 @@ void stopResource(const std::string& nameIn) {
     if ((*it)->kvpDirty) kvpSave(it->get());
     nui::drop(name);
     deletePrompts(name);
+    while (!(*it)->blips.empty()) forgetBlip(it->get(), (*it)->blips.begin()->first);
     if ((*it)->js) js::stop(name);
     if ((*it)->cs) cs::stop(name);
     lua_close((*it)->L);
@@ -2929,7 +3059,10 @@ void tick() {
         }
     }
     std::vector<Vm*> vms;
-    for (auto& v : g_vms) vms.push_back(v.get());
+    for (auto& v : g_vms) {
+        refreshBlips(v.get());
+        vms.push_back(v.get());
+    }
     for (Vm* vm : vms) callIn(vm, "tick", "", "__vimp_tick", [](lua_State*) { return 0; });
     std::vector<std::string> rtRes;
     for (auto& v : g_vms)

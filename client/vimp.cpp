@@ -59,6 +59,8 @@
 #include "concore.h"
 #include "native_prompts.h"
 #include "native_blip_names.h"
+#include "blip_legend.h"
+#include "blip_scale.h"
 #include "scripts.h"
 #include "mapper.h"
 #include "nui.h"
@@ -9989,6 +9991,10 @@ void scriptMain() {
         logf("blips: custom labels unavailable, check %s", reason);
     else
         logf("blips: custom labels ready");
+    if (const char* reason = blip_legend::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion()))
+        logf("blips: map legend unavailable, check %s", reason);
+    if (const char* reason = blip_scale::init(reinterpret_cast<uintptr_t>(getGameBase()), getGameVersion()))
+        logf("blips: icon scale unavailable, check %s", reason);
     // A game opened from the layer's own launcher, not by `vimp play`: offline until a server is picked (lobby.h).
     lobby::g_on = GetEnvironmentVariableA("VIMP_SERVER", nullptr, 0) == 0;
     if (lobby::g_on) {

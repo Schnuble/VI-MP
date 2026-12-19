@@ -240,8 +240,68 @@ and release. Application copies or queues the name. The temporary is released be
 | `0xC1B950` | Release the temporary label | `56 48 83 EC 20 31 D2 48 89 CE` |
 
 Seen on 0.3.6-beta.1 with a Lua coordinate blip. The map displayed the custom name on selection.
-The script thread checks the timestamp and all seven signatures at startup. A mismatch leaves
+The script thread checks the timestamp, these signatures and the full handle field
+at +0x140 (see the check at 0x2A58495 below) at startup. A mismatch leaves
 the feature disabled. No hook or recurring work is required.
+
+## Script blip lists and icon sizes
+
+Build 1.0.2.1, the same timestamp and script thread as the label path above. These checks are
+independent of naming. A mismatch disables only the affected extension. No hooks, UI scripts,
+network changes or new textures are involved.
+
+### Icon size (`client/blip_scale.h`)
+
+The existing scale native addresses the area provider. For a sprite, the game's icon setter
+normalizes the larger of width and height in two lanes. Recompute the same pair from the shared
+sprite record, then multiply by the requested factor and store only on this instance. Never
+multiply the previous values. The game can defer a sprite change. A short bounded retry after
+the script's change avoids undoing the scale when the queue drains.
+
+| RVA | Use | Signature |
+|---|---|---|
+| `0x44BCE3F` | Lock reference, same enter, leave and lookup checks as names | `48 8D 3D 9A 76 61 06` |
+| `0x2A58495` | Full handle at +0x140 | `89 8E 40 01 00 00` |
+| `0x2A57230` | Deferred work on a blip | `C6 80 4B 01 00 00 01` |
+| `0x420340` | Icon at +0xC0 | `48 8D 81 C0 00 00 00 C3` |
+| `0x13017C2` | Sprite record at icon +0x20 | `48 89 46 20 48 85 C0` |
+| `0x13017FF` | Two target/cap pairs at 0x999AB38 | `C5 F8 10 0D 31 93 69 08` |
+| `0x1301823` | Sprite width and height | `C5 FA 10 40 20 C5 FA 5F 40 24` |
+| `0x1301836` | Scale pair at blip +0xE8 and +0xEC | `C5 F0 59 C0 C5 F8 5D C2 C5 F8 13 46 28` |
+
+### Pause map (`client/blip_legend.h`)
+
+The map script asks for eight lists of published handles through `0x85C1827BF34DD7A0`
+(handler 0x44BF400, implementation 0x44F5130). These are **not** tab numbers or the style
+category at +0x110. The game's component calls add/remove with the full handle. Both helpers
+notify the map via event 0xE2040075 on queue 0x7EE5DFB9. Let the title manage ordering,
+display text, icons, focus, and recycling. Never create or hold a reference to a UI row.
+
+List 1 accepted multiple independent entries in the Personal tab. Publishing the handle alone
+created a selectable row but the corresponding map icon was missing. The Personal filter
+(`0x3151BECF`) also needs a matching style key for drawing and hit testing. Append the stock
+mailbox key `0xA40B0CC4` to this blip's key vector without applying the full mailbox style.
+This keeps the chosen sprite, colour and size. The vector at +0x40 holds capacity, count and
+a pointer to 32-bit keys. Reserve through the game's own allocator. The first key is the
+base style. Preserve pre-existing keys and entries, and only remove the ones added by VI:MP.
+
+The same map lock, lookup and full handle checks as for names apply here. Acquire the map
+lock before the registry lock at +0x10. Validate the registry and list bounds before looking
+up a handle. Recheck membership after changes, including on removal and resource stop.
+
+| RVA | Use | Signature |
+|---|---|---|
+| `0x1B962C0` | Apply, lists at 0x9E24DC0 | `48 8B 05 F9 EA 28 08 44 8B 41 08 8B 92 40 01` |
+| `0x16C32B0` | Unapply, same registry | `48 8B 05 09 1B 76 08 44 8B 41 08 8B 92 40 01` |
+| `0x1B962E0`, `0x16C3380` | Add/remove a handle in a list | `41 57 41 56 56 57 53 48 83 EC 40 44 89 44 24 24` |
+| `0x5741B00` | Find the list by group | `56 57 B8 FF FF FF FF 85 C9 0F 84 83` |
+| `0x226C9F5` | List layout in the map getter | `48 69 C9 90 01 00 00 48 01 CF 48 8D 5C C7 18` |
+| `0x1B96530` | Map refresh | `56 48 83 EC 40 48 8D 74 24 28 BA 75 00 04 E2` |
+| `0xC1CB80` | Reserve space for keys | `41 56 56 57 53 48 83 EC 28 4C 8D 74 24 20` |
+| `0x2A56F11` | Read vector at +0x40 and count at +0x44 | `8B 57 44 48 8D 4F 40 85 D2 75 06 89 B7 88` |
+| `0x2A56F26` | Grow by four and reserve | `83 C2 04 E8 52 5C 1C FE` |
+| `0x2A5D766` | Key count and data | `8B 4E 44 48 8B 56 48 E8 EE FC FF FF` |
+| `0x2A72CF7` | Map filter reads the same pair | `48 8B 47 48 8B 4F 44 89 D3 4D 89 C8 48 89 C2 E8 55 A7 FE FF` |
 
 ## The game's pause menu and settings screen (`client/frontend.h`)
 
