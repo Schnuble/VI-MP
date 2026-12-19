@@ -149,6 +149,31 @@ end
   `bad value`, `bad control id`, `too many controls`, `too many peds` (128 held at once), `unsupported` (not the game
   build VI:MP knows: nothing is read or written).
 
+### Custom blip names (client Lua)
+
+`SetBlipCustomName(handle, text)` submits a literal name for an existing script blip to the game.
+Call it after setting the sprite and modifiers. The game decides where the blip appears, whether it
+can be selected and whether its category is in the legend. The name is local to this client.
+
+```lua
+-- Given a handle returned by BlipAddForCoords:
+if SetBlipCustomName then
+    local ok, reason = SetBlipCustomName(handle, "Coffee shop")
+    if not ok then print(reason) end
+end
+```
+
+Returns `true` when the game accepts the update, which it may apply later. Otherwise returns
+`false, reason`. A resource can still use the game's existing text keys on clients without this feature.
+
+| Reason | Meaning |
+|---|---|
+| `invalid_handle` | Expected a positive integer in the signed 32-bit range. |
+| `invalid_text` | Use 1–64 bytes of UTF-8. Empty or space-only text, control characters, line and paragraph separators, double quotes and tildes are rejected. |
+| `unsupported` | The build or function checks failed, or a previous game call faulted. |
+| `blip_missing` | No script blip was found for this handle. |
+| `game_fault` | A game call faulted. Further requests are disabled for the session. |
+
 ### Resource drawing
 
 Client Lua can draw text and rectangles over the game (the `voice` resource's HUD uses it). Always on; it does

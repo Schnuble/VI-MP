@@ -195,6 +195,36 @@ int languageTest() {
     return g_errors ? 1 : 0;
 }
 
+int blipNameTest() {
+    static bool completed = false;
+    scripts::Env env;
+    env.log = [](const char* line) {
+        std::printf("%s\n", line);
+        if (std::strstr(line, "script error")) ++g_errors;
+        if (std::strstr(line, "blip name checks passed")) completed = true;
+    };
+    scripts::init(env, ".");
+    // No loaded game. Valid arguments reach the build guard, malformed ones never reach game code.
+    startTestResource("blip_names", R"lua(
+        local function fails(id, text, expected)
+            local ok, why = SetBlipCustomName(id, text)
+            assert(ok == false and why == expected, tostring(why))
+        end
+        for _,id in ipairs({0, -1, 1.5, 0x100000001, false, "42"}) do
+            fails(id, "Bank", "invalid_handle")
+        end
+        for _,text in ipairs({false, 42, {}, "", "  ", "~red~", '"', "a\0b", "\n",
+                              "\xC0\x80", "\xED\xA0\x80", "\u{2028}", "\u{2029}", string.rep("Ä", 33)}) do
+            fails(1, text, "invalid_text")
+        end
+        fails(1, "Café", "unsupported")
+        fails(1, string.rep("Ä", 32), "unsupported")
+        print("blip name checks passed")
+    )lua");
+    scripts::reset();
+    return completed && !g_errors ? 0 : 1;
+}
+
 int sessionTest() {
     scripts::Env env;
     env.log = [](const char* line) {
@@ -497,6 +527,7 @@ int profilerTest() {
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1 && std::strcmp(argv[1], "--session-test") == 0) return sessionTest();
+    if (argc > 1 && std::strcmp(argv[1], "--blip-name-test") == 0) return blipNameTest();
     if (argc > 1 && std::strcmp(argv[1], "--profiler-test") == 0) return profilerTest();
     if (argc > 1 && std::strcmp(argv[1], "--language-test") == 0) return languageTest();
     if (argc > 1 && std::strcmp(argv[1], "--quit-test") == 0) return quitTest();

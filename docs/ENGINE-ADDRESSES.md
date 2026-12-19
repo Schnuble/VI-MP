@@ -221,6 +221,28 @@ it is committed. A failed check leaves the missions (or the icons) where they ar
 
 **Not known yet:** whether the game keeps a turned off entry in a save it writes while in freeroam.
 
+## Literal names for script blips (`client/native_blip_names.cpp`)
+
+Source: the game's 1.0.2.1 handlers for `SET_BLIP_NAME_TO_PLAYER_NAME` (`0xE43D4BA6F6C22A5C`,
+RVA `0x44EF1C0`) and the blip label key native (`0xDDBB343E2839E45E`). The script-text handler
+(`0x6D506409F43F5177`) expects a game object. Client Lua builds a temporary label through the
+player-name path instead. The caller holds the blip lock across lookup, construction, application
+and release. Application copies or queues the name. The temporary is released before unlocking.
+
+| RVA | Use | Signature in 1.0.2.1 |
+|---|---|---|
+| `0x4B40` | Enter the lock, checked up to the runtime-specific TLS access | `41 57 41 56 56 57 55 53 48 83 EC 28` |
+| `0x4D9DAB0` | Leave the lock | `48 8B 01 FF 49 10 75 2A 49 B8` |
+| `0xAAD44E0` | Blip lock, identified by the RIP-relative reference at `0x44BC69F` | `48 8D 3D 3A 7E 61 06` |
+| `0x15446D0` | Look up a script blip by handle | `56 48 83 EC 20 89 CE E8 64 44 98 03` |
+| `0x375E010` | Construct the label from a terminated UTF-8 string | `41 56 56 57 53 48 83 EC 28 48 89 D6` |
+| `0xC1B770` | Submit the label to the blip | `56 57 53 48 83 EC 20 8A 81 4B 01 00` |
+| `0xC1B950` | Release the temporary label | `56 48 83 EC 20 31 D2 48 89 CE` |
+
+Seen on 0.3.6-beta.1 with a Lua coordinate blip. The map displayed the custom name on selection.
+The script thread checks the timestamp and all seven signatures at startup. A mismatch leaves
+the feature disabled. No hook or recurring work is required.
+
 ## The game's pause menu and settings screen (`client/frontend.h`)
 
 `ActivateFrontendMenu` launches two more UI apps through the same

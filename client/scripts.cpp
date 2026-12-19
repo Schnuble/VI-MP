@@ -20,6 +20,7 @@
 #include "scripterror.h"
 #include "scripts.h"
 #include "native_prompts.h"
+#include "native_blip_names.h"
 #include "voice.h"
 #include "filecache.h"
 #include "cs.h"
@@ -1606,6 +1607,19 @@ int h_player_ped(lua_State* L) {
     return 1;
 }
 
+// SetBlipCustomName(handle, text) takes literal UTF-8. Never pass a Lua string as a game script object.
+int l_blip_custom_name(lua_State* L) {
+    const auto handle = lua_type(L, 1) == LUA_TNUMBER ? lua_tointeger(L, 1) : 0;
+    size_t length = 0;
+    const char* text = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &length) : nullptr;
+    const char* error = handle <= 0 || handle > INT32_MAX ? "invalid_handle"
+                          : native_blip_names::set(static_cast<int>(handle), text, length);
+    lua_pushboolean(L, !error);
+    if (!error) return 1;
+    lua_pushstring(L, error);
+    return 2;
+}
+
 // ---- the game's prompts (native_prompts.h) --------------------------------------------------------------
 // The UiPrompt* natives are the game's, by their GTA VI names. What the engine needs on top, VI:MP does
 // underneath: UiPromptRegisterEnd also puts the prompt in VI:MP's prompt group (so the game draws it),
@@ -2449,6 +2463,8 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         }
     }
     luaL_unref(L, LUA_REGISTRYINDEX, hostRef);
+    lua_pushcfunction(L, l_blip_custom_name);
+    lua_setglobal(L, "SetBlipCustomName");
     const std::pair<const char*, lua_CFunction> drawFns[] = {
         {"DrawVimpText", l_draw_text}, {"MeasureVimpText", l_measure_text}, {"DrawVimpRect", l_draw_rect},
     };

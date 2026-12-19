@@ -230,3 +230,5 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & "build/client/Release/scripts_test.exe" --session-test
           if ($LASTEXITCODE) { throw "Client session API test failed" }
+          & "build/client/Release/scripts_test.exe" --blip-name-test
+          if ($LASTEXITCODE) { throw "Client blip name API test failed" }
