@@ -648,6 +648,82 @@ fn range_decides_who_is_known() {
 }
 
 #[test]
+fn culling_radius_is_directional_and_the_entity_wins_over_the_observer() {
+    for grid_min in [1, usize::MAX] {
+        let mut cfg = Config::default();
+        cfg.set_range(150.0);
+        let mut w = World::with(cfg, Conditions::PERFECT, 347);
+        w.core.grid_min = grid_min;
+        let (a, b) = (w.add("Ana"), w.add("Beto"));
+        let (ana, beto) = (w.id(a), w.id(b));
+        let check = |w: &mut World, distance, visible| {
+            w.run(500, |w| {
+                w.walk(a, at(0.0));
+                w.walk(b, at(distance));
+            });
+            assert_eq!(w.cl[a].remotes.contains_key(&beto), visible, "distance {distance}, grid {grid_min}");
+            assert!(!w.cl[b].remotes.contains_key(&ana), "Beto still uses the server range");
+        };
+        check(&mut w, 250.0, false);
+        assert!(w.core.set_player_culling_radius(ana, 500.0));
+        check(&mut w, 500.0, true);
+        check(&mut w, 550.0, true);
+        check(&mut w, 551.0, false);
+        check(&mut w, 520.0, false);
+        assert!(w.core.set_entity_distance_culling_radius(beto, 900.0));
+        check(&mut w, 900.0, true);
+        check(&mut w, 950.0, true);
+        check(&mut w, 951.0, false);
+        assert!(w.core.set_player_routing_bucket(beto, 3));
+        check(&mut w, 800.0, false);
+        assert!(w.core.set_player_routing_bucket(beto, 0));
+        check(&mut w, 800.0, true);
+        assert!(w.core.set_entity_distance_culling_radius(beto, 100.0));
+        check(&mut w, 400.0, false);
+        assert!(w.core.set_entity_distance_culling_radius(beto, 0.0));
+        check(&mut w, 400.0, true);
+        for bad in [-1.0, f32::NAN, f32::INFINITY] {
+            assert!(!w.core.set_player_culling_radius(ana, bad));
+            assert!(!w.core.set_entity_distance_culling_radius(beto, bad));
+        }
+        check(&mut w, 400.0, true);
+        assert!(w.core.set_player_culling_radius(ana, 0.0));
+        check(&mut w, 250.0, false);
+        assert!(w.core.set_player_culling_radius(ana, 10_000.0));
+        check(&mut w, 5000.0, true);
+    }
+}
+
+#[test]
+fn a_vehicle_can_be_in_spectator_range_without_its_owner() {
+    let mut w = World::new(Conditions::bad(0.10), 347);
+    w.core.grid_min = 1;
+    let (admin, target, driver) = (w.add("Admin"), w.add("Target"), w.add("Driver"));
+    w.cl[driver].claim(7, ENTITY_VEHICLE);
+    let drive = |w: &mut World| {
+        w.run(2_000, |w| {
+            w.walk(admin, at(0.0));
+            w.walk(target, at(4000.0));
+            w.walk(driver, at(4600.0));
+            if let Some(&car) = w.cl[driver].mine.get(&7) {
+                let t = w.local(driver);
+                w.cl[driver].send_move(car, at(4600.0), t);
+            }
+        });
+    };
+    drive(&mut w);
+    let car = w.cl[driver].mine[&7];
+    assert!(w.core.spectate(w.id(admin), Some(w.id(target))));
+    assert!(w.core.set_entity_distance_culling_radius(car, 700.0));
+    drive(&mut w);
+    assert!(w.cl[admin].remotes.contains_key(&car));
+    assert!(!w.cl[admin].remotes.contains_key(&w.id(driver)));
+    assert!(w.core.set_entity_distance_culling_radius(car, 0.0));
+    drive(&mut w);
+    assert!(!w.cl[admin].remotes.contains_key(&car));
+}
+
+#[test]
 fn a_claimed_vehicle_is_shared_and_goes_with_its_owner() {
     let mut w = World::new(Conditions::bad(0.30), 5);
     let (a, b) = (w.add("Ana"), w.add("Beto"));
@@ -672,8 +748,13 @@ fn a_claimed_vehicle_is_shared_and_goes_with_its_owner() {
         w.net.send(w.now, a + 1, SERVER, bye);
     }
     w.dead[a] = true;
+    w.core.take_script_in();
     w.run(5000, |_| {});
     assert!(w.cl[b].remotes.is_empty(), "{:?}", w.cl[b].remotes.keys().collect::<Vec<_>>());
+    // The scripts hear of the car (A's own entity goes too, for playerDropped): who had it and why it went.
+    let removed: Vec<ScriptIn> = w.core.take_script_in().into_iter()
+        .filter(|e| matches!(e, ScriptIn::EntityRemoved { kind: ENTITY_VEHICLE, .. })).collect();
+    assert_eq!(removed, vec![ScriptIn::EntityRemoved { net: car, owner: ida, kind: ENTITY_VEHICLE, reason: "left" }]);
 }
 
 /// A car's spin (how fast its heading, pitch and roll turn) goes from its owner to whoever sees it, over a lossy
@@ -2387,9 +2468,14 @@ mod handover {
         w.cl[a].send_blob(blob::KIND_PARK, &blob::park(car));
         w.run(5_000, |w| tick(w, &ids, &far, car, 1.0, &[a]));
         assert_eq!(w.core.vehicle_owner(car), Some((0, 1)));
+        w.core.take_script_in();
         w.run(7_000, |w| tick(w, &ids, &far, car, 1.0, &[a]));
         assert_eq!(w.core.vehicle_owner(car), None, "{:?}", w.core.log);
         assert!(!w.cl[b].remotes.contains_key(&car), "gone for B too");
+        // The scripts hear why: the server kept it (owner 0) past vimp_vehicle_keep.
+        let removed: Vec<ScriptIn> =
+            w.core.take_script_in().into_iter().filter(|e| matches!(e, ScriptIn::EntityRemoved { .. })).collect();
+        assert_eq!(removed, vec![ScriptIn::EntityRemoved { net: car, owner: 0, kind: ENTITY_VEHICLE, reason: "expired" }]);
     }
 
     /// A drives its car; its game dies and comes back (same install key, same name, a new port). The old session
@@ -2958,6 +3044,33 @@ fn latent_events_arrive_whole_at_their_rate_and_do_not_hold_back_the_others() {
     assert!(w.core.take_script_in().is_empty(), "40 000 bytes at 20 000/s are not in after a second");
     w.run(6_000, |_| {});
     assert_eq!(w.core.take_script_in(), vec![ScriptIn::Event { from: ida, name: "up".into(), args: up }]);
+}
+
+/// `quit` is asked for once; everyone, joined or not, is put out with the reason on their screen (main.rs then stops
+/// the resources and the process).
+#[test]
+fn quit_puts_everyone_out_with_its_reason() {
+    use vimp_server::{admin, ScriptIn};
+    let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
+    let mut w = World::new(Conditions::bad(0.10), 43);
+    let ana = w.add("Ana");
+    let bo = w.add("Bo");
+    let (ida, idb) = (w.id(ana), w.id(bo));
+    assert_eq!(admin::run(&mut w.core, &words("quit back in 5 minutes"), "console"), vec!["stopping the server: back in 5 minutes"]);
+    assert_eq!(w.core.take_quit().as_deref(), Some("back in 5 minutes"));
+    assert_eq!(w.core.take_quit(), None, "asked once");
+    w.core.take_script_in();
+    assert_eq!(w.core.put_out_all("back in 5 minutes"), 2);
+    let dropped: Vec<u16> =
+        w.core.take_script_in().into_iter().filter_map(|i| if let ScriptIn::Dropped { id, .. } = i { Some(id) } else { None }).collect();
+    assert_eq!(dropped, vec![ida, idb], "the resources hear each one leave (playerDropped)");
+    w.run(2_000, |_| {});
+    for c in [ana, bo] {
+        assert_eq!(w.cl[c].refused.as_deref(), Some("back in 5 minutes"));
+    }
+    assert!(w.core.player_names().is_empty());
+    assert_eq!(admin::run(&mut w.core, &words("quit"), "console"), vec!["stopping the server"]);
+    assert_eq!(w.core.take_quit().as_deref(), Some(""));
 }
 
 /// A banned player does not get in and is told why and until when; one whose ban is over does. A kick
@@ -4029,7 +4142,7 @@ fn client_state_writes_are_limited_and_a_removed_entity_is_told() {
     let _ = w.core.take_script_in();
     w.cl[a].release(1);
     w.run(500, |_| {});
-    let gone = w.core.take_script_in().into_iter().any(|i| matches!(i, ScriptIn::EntityRemoved { net } if net == car));
+    let gone = w.core.take_script_in().into_iter().any(|i| matches!(i, ScriptIn::EntityRemoved { net, .. } if net == car));
     assert!(gone, "removing an entity is told to the scripts");
 }
 

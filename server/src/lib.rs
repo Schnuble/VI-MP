@@ -42,6 +42,7 @@ pub mod stream;
 pub mod sync;
 pub mod traffic;
 pub mod uids;
+pub mod udprecv;
 pub mod upnp;
 pub mod world;
 pub mod world_objects;
@@ -367,6 +368,8 @@ impl Config {
 struct TickScratch {
     ids: Vec<u16>,
     cand: Vec<u16>,
+    /// Entities with their own radius can be outside the observer's grid search.
+    custom_range: Vec<u16>,
     moved: Vec<Moved>,
     scope_in: Vec<u16>,
     scope_out: Vec<u16>,
@@ -519,6 +522,8 @@ struct Player {
     watches: Option<u16>,
     /// Routing bucket (FiveM: SetPlayerRoutingBucket); only entities in the same bucket are visible.
     bucket: i32,
+    /// How far this player sees, independent of how far others see their ped.
+    culling_radius: Option<f32>,
     /// Dead, as its HEALTH node last said.
     dead: bool,
     /// vimp_client_logs: the file its log goes to (relative to client_logs_dir), once it offered it and was asked.
@@ -575,6 +580,24 @@ impl Player {
         let speed = distance * 1000.0 / elapsed_ms as f64;
         (speed.is_finite() && speed > max_speed).then_some((speed, from, pos))
     }
+}
+
+/// Why the server removed an entity: the `reason` scripts get with entityRemoved (docs/SERVER-API.md).
+pub mod removal {
+    /// The game that had it said it is gone (deleted, or out of its world).
+    pub const GONE: &str = "gone";
+    /// A script's DeleteEntity.
+    pub const DELETED: &str = "deleted";
+    /// Its game let it go (traffic, an NPC) and no other player could take it.
+    pub const RELEASED: &str = "released";
+    /// The player whose game had it left, and no one could take it.
+    pub const LEFT: &str = "left";
+    /// Its game sent no pose of it after a handover, and no other player could take it.
+    pub const SILENT: &str = "silent";
+    /// The server kept it longer than `vimp_vehicle_keep` with no one taking it.
+    pub const EXPIRED: &str = "expired";
+    /// The server already kept as many vehicles as it can: the one kept longest goes.
+    pub const LIMIT: &str = "limit";
 }
 
 /// What happened, for the script runtime to take (`Core::take_script_in`).
@@ -637,8 +660,9 @@ pub enum ScriptIn {
     Life { id: u16, dead: bool, killer: Option<u16>, weapon: u64 },
     /// An accepted player pose exceeded the configured movement speed, for playerMoveSuspicious.
     MoveSuspicious { id: u16, speed: f64, from: [f32; 3], to: [f32; 3] },
-    /// An entity was removed: its state bag goes (its network id will be reused).
-    EntityRemoved { net: u16 },
+    /// An entity was removed, for the scripts' entityRemoved; then its state bag goes (its network id will be
+    /// reused). `owner`: the player whose game had it, 0 when the server kept it. `reason`: why (`Removal`).
+    EntityRemoved { net: u16, owner: u16, kind: u8, reason: &'static str },
     /// Send this eligible entity's replicated keys on script startup or scope entry.
     EntitySeen { for_player: u16, net: u16 },
 }
@@ -898,6 +922,8 @@ struct Entity {
     kept_since: Option<u64>,
     /// Routing bucket; player entities use the same number as their [`Player::bucket`].
     bucket: i32,
+    /// How far away observers can see this entity. Goes away with the network ID.
+    culling_radius: Option<f32>,
 }
 
 impl Entity {
@@ -923,6 +949,7 @@ impl Entity {
             jacked: BTreeMap::new(),
             kept_since: None,
             bucket: entities::DEFAULT_BUCKET,
+            culling_radius: None,
         }
     }
 }
@@ -1012,6 +1039,8 @@ pub struct Core {
     /// one since may still be listed: check `sees`). Ascending.
     seers: HashMap<u16, Vec<u16>>,
     kicked: HashMap<SocketAddr, Kicked>,
+    /// `quit [reason]` was asked for (admin.rs): main.rs puts everyone out and stops the server.
+    quit: Option<String>,
     /// By player (see `far_seat_waits`).
     far_seats: BTreeMap<u16, FarSeat>,
     /// New players are asked about before they join (see `deferral`).
@@ -1155,6 +1184,7 @@ impl Core {
             grid_min: spatial::GRID_MIN_ENTITIES,
             seers: HashMap::new(),
             kicked: HashMap::new(),
+            quit: None,
             ask: false,
             pending: BTreeMap::new(),
             next_temp: deferral::TEMP_IDS,
@@ -1344,6 +1374,23 @@ impl Core {
             r => ("kicked from the server", format!("Kicked: {r}")),
         };
         self.put_out(id, short, &full, &full)
+    }
+
+    /// Asks main.rs to stop the server (`quit`): every player is put out with `reason`, then the resources stop.
+    pub fn request_quit(&mut self, reason: &str) {
+        self.quit = Some(reason.trim().to_string());
+    }
+
+    /// The `quit` asked for since the last call, with its reason (empty: none given).
+    pub fn take_quit(&mut self) -> Option<String> {
+        self.quit.take()
+    }
+
+    /// Puts every player out, joined or still connecting, with `reason` on their screen. How many.
+    pub fn put_out_all(&mut self, reason: &str) -> usize {
+        let ids: Vec<u16> = self.players.keys().chain(self.pending.keys()).copied().collect();
+        let why = format!("server stopping: {reason}");
+        ids.into_iter().filter(|&id| self.put_out(id, "the server is shutting down", reason, &why)).count()
     }
 
     /// Game files (integrity.rs): the releases to look up, for the caller to answer with `set_official`.
@@ -1880,6 +1927,26 @@ impl Core {
 
     pub fn entity_bucket(&self, net: u16) -> Option<i32> {
         self.entities.get(&net).map(|e| e.bucket)
+    }
+
+    /// SetPlayerCullingRadius: zero restores the server range on the next scope tick.
+    pub fn set_player_culling_radius(&mut self, id: u16, metres: f32) -> bool {
+        let Some(p) = self.players.get_mut(&id) else { return false };
+        if !metres.is_finite() || metres < 0.0 {
+            return false;
+        }
+        p.culling_radius = (metres > 0.0).then_some(metres);
+        true
+    }
+
+    /// SetEntityDistanceCullingRadius: zero lets each observer's range decide again.
+    pub fn set_entity_distance_culling_radius(&mut self, net: u16, metres: f32) -> bool {
+        let Some(e) = self.entities.get_mut(&net) else { return false };
+        if !metres.is_finite() || metres < 0.0 {
+            return false;
+        }
+        e.culling_radius = (metres > 0.0).then_some(metres);
+        true
     }
 
     pub fn set_player_routing_bucket(&mut self, id: u16, bucket: i32) -> bool {
@@ -2729,6 +2796,7 @@ impl Core {
                 state_writes: combat::Bucket::new(STATE_BURST),
                 npcs: false,
                 bucket: entities::DEFAULT_BUCKET,
+                culling_radius: None,
                 dead: false,
                 last_hurt: None,
                 death: None,
@@ -2973,7 +3041,7 @@ impl Core {
             }
             Item::Gone { net } => {
                 if net != id && self.entities.get(&net).is_some_and(|e| e.owner == id) {
-                    self.remove_entity(net);
+                    self.remove_entity(net, removal::GONE);
                 }
             }
             Item::Blob { kind, more, data } => {
@@ -3281,7 +3349,7 @@ impl Core {
                                         self.traffic.handovers += 1;
                                         self.hand_over(net, to, blob::OWNER_NEAREST);
                                     } else {
-                                        self.remove_entity(net);
+                                        self.remove_entity(net, removal::RELEASED);
                                     }
                                 }
                             }
@@ -3957,16 +4025,16 @@ impl Core {
         let Some(e) = self.entities.get(&net).filter(|e| e.kind != ENTITY_PLAYER && e.generation == generation) else { return false };
         let owner = e.owner;
         self.log.push(format!("entity {net}: deleted by a script (it was {}'s)", self.who(owner)));
-        self.remove_entity(net);
+        self.remove_entity(net, removal::DELETED);
         if let Some(p) = self.players.get_mut(&owner) {
             p.tx.push(Item::Gone { net });
         }
         true
     }
 
-    fn remove_entity(&mut self, net: u16) {
-        if self.entities.remove(&net).is_some() {
-            self.script_in.push(ScriptIn::EntityRemoved { net });
+    fn remove_entity(&mut self, net: u16, reason: &'static str) {
+        if let Some(e) = self.entities.remove(&net) {
+            self.script_in.push(ScriptIn::EntityRemoved { net, owner: e.owner, kind: e.kind, reason });
         }
         self.traffic.remove(net);
         for p in self.players.values_mut() {
@@ -4170,10 +4238,10 @@ impl Core {
                     if let Some(to) = self.nearest_npc_capable(pose.pos, &[id], net) {
                         self.hand_over_npc(net, to, blob::OWNER_LEFT);
                     } else {
-                        self.remove_entity(net);
+                        self.remove_entity(net, removal::LEFT);
                     }
                 }
-                _ => self.remove_entity(net),
+                _ => self.remove_entity(net, removal::LEFT),
             }
         }
     }
@@ -4294,7 +4362,7 @@ impl Core {
         if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &[id], net)) {
             self.hand_over_npc(net, to, blob::OWNER_NEAREST);
         } else {
-            self.remove_entity(net);
+            self.remove_entity(net, removal::RELEASED);
         }
     }
 
@@ -4830,7 +4898,7 @@ impl Core {
                 if let Some(to) = pos.and_then(|p| self.nearest_npc_capable(p, &skip, net)) {
                     self.hand_over_npc(net, to, blob::OWNER_SILENT);
                 } else {
-                    self.remove_entity(net);
+                    self.remove_entity(net, removal::SILENT);
                 }
             } else {
                 let to = pos.and_then(|p| self.nearest_capable(p, &skip, net)).unwrap_or(0);
@@ -4857,14 +4925,16 @@ impl Core {
         let over = kept.len().saturating_sub(MAX_KEPT);
         for (i, &(since, net)) in kept.iter().enumerate() {
             let held = now.saturating_sub(since);
-            if i < over {
+            let reason = if i < over {
                 self.log.push(format!("vehicle {net}: the server keeps {MAX_KEPT} vehicles at most: the one kept longest removed"));
+                removal::LIMIT
             } else if keep > 0 && held > keep {
                 self.log.push(format!("vehicle {net}: kept {} s with no one taking it: removed", keep / 1000));
+                removal::EXPIRED
             } else {
                 continue;
-            }
-            self.remove_entity(net);
+            };
+            self.remove_entity(net, reason);
         }
     }
 
@@ -4932,7 +5002,6 @@ impl Core {
             self.log.push(format!("objects: {} tracked ({} accepted, {} deduped, {} refused)", self.world_objects.len(), o.0, o.1, o.2));
         }
 
-        let (rin, rout) = (self.cfg.range_in * self.cfg.range_in, self.cfg.range_out * self.cfg.range_out);
         // The buffers of this tick are the last tick's, emptied: no allocation per player per tick.
         let mut sc = std::mem::take(&mut self.scratch);
         sc.ids.clear();
@@ -4940,7 +5009,16 @@ impl Core {
         // Entities by place, for who is in range of whom (a world of few entities is scanned as it was).
         let grid_on = self.entities.len() >= self.grid_min;
         if grid_on {
-            self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| e.pose.map(|(_, p)| (net, p.pos))));
+            // Check custom radii separately so one far-visible entity does not widen every grid search.
+            sc.custom_range.clear();
+            self.grid.rebuild(self.entities.iter().filter_map(|(&net, e)| {
+                let (_, pose) = e.pose?;
+                if e.culling_radius.is_some() {
+                    sc.custom_range.push(net);
+                    return None;
+                }
+                Some((net, pose.pos))
+            }));
         }
         for k in 0..sc.ids.len() {
             let id = sc.ids[k];
@@ -4951,7 +5029,7 @@ impl Core {
             if p.plates == PlateSync::Waiting && p.tx.bulk_waiting() == 0 {
                 p.hello_plates(id, &self.entities);
             }
-            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand, .. } = &mut sc;
+            let TickScratch { moved, scope_in, scope_out, prio_cands, prio_flat, prio_range, cand, custom_range, .. } = &mut sc;
             moved.clear();
             scope_in.clear();
             scope_out.clear();
@@ -4963,11 +5041,17 @@ impl Core {
             // Who could be in range: from the grid cells around it (the same ones, in the same order, as all of them
             // would give), or all of them (no pose yet: it sees everyone; or too few for a grid to pay).
             cand.clear();
-            match (me, grid_on) {
+            let rin = p.culling_radius.unwrap_or(self.cfg.range_in);
+            let rout = p.culling_radius.map_or(self.cfg.range_out, |r| r + RANGE_HYSTERESIS);
+            // Resources can ask for map-wide ranges. A scan bounds the work by the entity count.
+            match (me, grid_on && rin <= MAX_RANGE) {
                 (Some(m), true) => {
-                    self.grid.near(m.pos, rout, cand);
+                    self.grid.near(m.pos, rout * rout, cand);
                     if let Some(w) = watched {
-                        self.grid.near(w.pos, rout, cand);
+                        self.grid.near(w.pos, rout * rout, cand);
+                    }
+                    if watched.is_some() || !custom_range.is_empty() {
+                        cand.extend_from_slice(custom_range);
                         cand.sort_unstable();
                         cand.dedup();
                     }
@@ -4986,7 +5070,12 @@ impl Core {
                 // A player with no pose yet sees everyone; then within range, with hysteresis.
                 // How near it is to them, or to the player they watch.
                 let near = me.map(|me| me.dist2(&pose).min(watched.map_or(f32::INFINITY, |w| w.dist2(&pose))));
-                let keep = near.is_none_or(|d| d <= if p.sees.contains(&net) { rout } else { rin });
+                let radius = if p.sees.contains(&net) {
+                    e.culling_radius.map_or(rout, |r| r + RANGE_HYSTERESIS)
+                } else {
+                    e.culling_radius.unwrap_or(rin)
+                };
+                let keep = near.is_none_or(|d| d <= radius * radius);
                 if !keep {
                     continue;
                 }
