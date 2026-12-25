@@ -106,7 +106,12 @@ for them, as untrusted.
   come back as extra results, as in FiveM. `PointerValueEntity()` is VI:MP's own: an entity written through a
   pointer is a 16-byte reference in GTA VI, and comes back as a handle (`PointerValueInt()` would give 4 bytes
   of it). `GetWaterHeight`, `GetWaterHeightNoWaves` and `TestVerticalProbeAgainstAllWater` need no pointer: the height
-  comes back as the second result either way. A plain integer is a value, cut to its low 32 bits, as the game's script values are. A string result
+  comes back as the second result either way. `GetCurrentPedWeapon(ped, bool)` works as in FiveM (`armed, weapon`), though
+  GTA VI's takes a pointer and an int in between. For the other natives whose handler uses an *any* argument as an
+  address without a test for 0 (`client/native_pointers.inc`, read from build 1.0.2.1), a call without a string or a
+  pointer there gives the native zeroed memory of the client's: what it writes is lost, and the log says so. Before,
+  the native faulted (and up to 0.3.7 that froze the game). `GetVehicleColours` gives no colours in this build: its handler
+  writes two vectors, close to the model's bounds. A plain integer is a value, cut to its low 32 bits, as the game's script values are. A string result
   (`Citizen.ResultAsString()` on an *any* result) is read only from committed, readable memory, at most 4 KB.
 
   **Limits.** Cutting integers to 32 bits keeps a script from naming addresses above 4 GB (where the game's image is
@@ -294,7 +299,7 @@ Lua functions from game natives. The overlap by group gives a first indication o
 - Clothing: there is no `SetPedComponentVariation`. There are `_GET_PERSCHAR_OUTFIT` and `_SET_PERSCHAR_OUTFIT` and
   an inventory system (ITEMDATABASE, INVENTORY). FiveM clothing resources will not work as they are: the component
   numbers belong to GTA Online's models.
-- Weapons (`GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, ammo), animations (`TaskPlayAnim` plays on the player's own ped, seen by the others, and on
+- Weapons (`GiveWeaponToPed`, `RemoveWeaponFromPed`, `RemoveAllPedWeapons`, `DrawPedWeapon`, ammo), animations (`TaskPlayAnim` plays on the player's own ped, seen by the others, and on
   peds made by `CreatePed`, whole body, through `PLAY_ENTITY_SCRIPTED_ANIM`; the flags are missing), vehicle mods, plate styles, fuel, weather,
   sounds, screen fades (`DoScreenFadeOut`), notifications and on-screen help.
 - The 552 natives with a guide name (they start with `_`) are not exposed to scripts. They can be, with an
@@ -388,7 +393,7 @@ the console commands `restart`, `ensure`, `start`, `stop` and `refresh` (also th
 | `provide` | A resource alias |
 | `dependency` constraints (`/server:5000`, `/onesync`, `/gameBuild:...`) | Accept them and answer yes where it makes sense |
 | `server_only`, `lua54`, `game`, `fx_version`, `this_is_a_map` | Accept without complaining. `game 'gta5'` must not prevent loading |
-| `@resource/file.lua` in `shared_script` | This is how ox_lib is loaded. The server runs it (from 0.2.9-beta.2; before, it was not found); it is dropped on the client side today: it has to be sent |
+| `@resource/file.lua` in `shared_script` | This is how ox_lib is loaded. The server runs it (from 0.2.9-beta.2; before, it was not found). The client gets it when the other resource sends that file to players itself ([SERVER-API.md](SERVER-API.md)) |
 | Cached, verified download | Pending |
 
 **Needs research.**
@@ -494,8 +499,8 @@ the server and a distance filter. Cars are in progress.
   the server uses the vehicle network id. A server assignment takes priority over owner changes.
   Vehicle mods (`SetVehicleMod`, `ToggleVehicleMod`...) are numbered per type and model in GTA V. GTA VI has items in
   slots instead, by hash: `GetVehicleTuning` and `SetVehicleTuningPart` and, on the server, `SetVehicleTuningParts`.
-  `GetIsVehicleEngineRunning` neither: `kEngineOn` only says that the owner sits in a vehicle whose engine is not
-  wrecked.
+  `GetIsVehicleEngineRunning` is not offered yet: games up to 0.3.9 only say with `kEngineOn` that the owner sits in a
+  vehicle whose engine is not wrecked; later ones say whether it runs (`kEngineKnown`).
   Server resources can also enumerate the same ped and vehicle snapshots with
   `GetGamePool('CPed')` and `GetGamePool('CVehicle')`. This does not enumerate local game entities
   or provide client-side pool access.
@@ -579,7 +584,7 @@ Tested with `cargo test`, the pma-voice server with a bot joining radio 5, and t
 
 ## Proposed order
 
-1. `@resource/file` on the client (manifest as real Lua and hot stop of resources: done).
+1. `@resource/file` on the client: done (manifest as real Lua and hot stop of resources too).
 2. `playerConnecting` with deferrals: done (`docs/RESOURCES.md`).
 3. The server's entity registry, network identifiers and routing buckets.
 4. CfxLua with native vectors: done.

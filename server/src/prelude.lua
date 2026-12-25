@@ -1472,11 +1472,13 @@ if not IS_SERVER then
 	end
 	-- An animation on the player's own ped (the other players see it) or on one CreatePed made, no other, on its whole
 	-- body, once RequestAnimDict has loaded the dictionary.
-	-- duration in ms; -1: until ClearPedTasks or StopAnimTask, a clip that does not loop then holding its last frame.
-	-- Blends, flag, rate and locks are not used. True, or false and why.
+	-- blendIn, blendOut: FiveM's speeds (8.0: an eighth of a second). duration in ms; -1: until ClearPedTasks or
+	-- StopAnimTask. flag: 1 repeats the clip, 2 keeps its last frame, 16 only the upper body (the legs walk on), added
+	-- together; 0: once. None given: 1. Rate and locks are not used. True, or false and why.
 	if host.play_ped_anim then
-		function TaskPlayAnim(ped, dict, name, blendIn, blendOut, duration)
-			return host.play_ped_anim(ped, dict, name, math.floor(tonumber(duration) or -1))
+		function TaskPlayAnim(ped, dict, name, blendIn, blendOut, duration, flag)
+			return host.play_ped_anim(ped, dict, name, math.floor(tonumber(duration) or -1), math.floor(tonumber(flag) or 1),
+				tonumber(blendIn) or 0.0, tonumber(blendOut) or 0.0)
 		end
 	end
 	-- FiveM gives the entity as a second result; the game writes it through a pointer, which a script may still pass
@@ -1501,6 +1503,13 @@ if not IS_SERVER then
 	if host.remove_weapon then
 		function RemoveWeaponFromPed(ped, weapon) return host.remove_weapon(ped, weapon) end
 		function RemoveAllPedWeapons(ped) return host.remove_all_weapons(ped) end
+	end
+	-- Puts a weapon the player's own ped carries in its hand, by the inventory item itself. SetCurrentPedWeapon is the
+	-- first choice; this is for an item that is in the inventory but on no place of the body, for which it does nothing.
+	-- True once the game was asked (read GetCurrentPedWeapon a moment later; each call starts at the next item when there
+	-- are several), or false and why ("not carried", "refused", "not allowed"). Missing in older clients.
+	if host.draw_weapon then
+		function DrawPedWeapon(ped, weapon) return host.draw_weapon(ped, weapon) end
 	end
 	-- World markers: the game's own marker drawn in the world (VI:MP extension, 64 at most, shared with the game's
 	-- races). CreateWorldMarker(type, x, y, z, rotx, roty, rotz, scalex, scaley, scalez, colour, alpha) returns a
@@ -1634,6 +1643,40 @@ if not IS_SERVER then
 	end
 	function SetVehicleFuelLevel(vehicle, litres) return setFuel(vehicle, litres, true) end
 	function SetVehicleFuelFraction(vehicle, fraction) return setFuel(vehicle, fraction, false) end
+	-- FiveM's readings of the engine and the gearbox, out of GetVehicleDrivetrain (client/drivetrain.h). As FiveM's:
+	-- reverse is gear 0, the rpm is a fraction of the highest, and a vehicle that cannot be read gives 0.
+	local function drivetrain(vehicle)
+		return math.type(vehicle) == 'integer' and GetVehicleDrivetrain(vehicle) or nil
+	end
+	function GetVehicleCurrentGear(vehicle)
+		local d = drivetrain(vehicle)
+		return d and math.max(0, d.gear) or 0
+	end
+	function GetVehicleNextGear(vehicle)
+		local d = drivetrain(vehicle)
+		return d and math.max(0, d.nextGear) or 0
+	end
+	function GetVehicleHighGear(vehicle)
+		local d = drivetrain(vehicle)
+		return d and d.gears or 0
+	end
+	function GetVehicleCurrentRpm(vehicle)
+		local d = drivetrain(vehicle)
+		return d and math.min(1.0, d.rpm / d.maxRpm) or 0.0
+	end
+	function GetVehicleClutch(vehicle)
+		local d = drivetrain(vehicle)
+		return d and d.clutch or 0.0
+	end
+	function GetVehicleEngineTemperature(vehicle)
+		local d = drivetrain(vehicle)
+		return d and d.temperature or 0.0
+	end
+	-- Forward gears only.
+	function GetVehicleGearRatio(vehicle, gear)
+		local d = drivetrain(vehicle)
+		return d and d.ratios[gear] or 0.0
+	end
 	function GetVehiclePedIsIn(ped, last)
 		if last then
 			local f = nat('GetPlayersLastVehicle')
@@ -1651,6 +1694,7 @@ if not IS_SERVER then
 	-- VI:MP: the pad's buttons (XINPUT_GAMEPAD_* bits, A = 0x1000), or nil (no pad, game not in front).
 	-- Works while a page holds the keyboard, when the game's own pad controls are blocked.
 	function GetGamepadButtons() return host.pad_buttons() end
+	GetGamepadAxes = host.pad_axes
 	-- VI:MP: the game reads no mouse while true (the camera does not turn, clicks do not reach it), for a page that
 	-- keeps the game's input (SetNuiFocusKeepInput) or a resource that drags or aims with the mouse itself. A page
 	-- that holds the cursor without SetNuiFocusKeepInput gets this without asking.

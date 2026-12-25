@@ -462,14 +462,24 @@ struct DownStart {
 };
 inline DownStart downStart(float offM, float speedMps) { return {offM > kDownPlaceM, speedMps > kDownThrowMps}; }
 
-// Getting up. TASK_KNOCKED_OUT plays the game's own get-up when its time ends (read from the exe: the task makes it,
-// game+0x4697270), so the copy is only told that its time is over and then left alone until it stands. Then, as before
-// the get-up was played, its tasks are cleared at once: without that it often stood there and took no walk order.
-// Seen in the game (24-12): that get-up never starts on a ped knocked out by a script. It lies on for as long as it is left,
-// whatever it is told, so what ends this is NONE, and it stands without an animation.
-constexpr uint64_t kUpStartMs = 800;   // still lying this long, with no get-up playing: stood up at once
+// Getting up. TASK_KNOCKED_OUT plays the game's own get-up when its time ends, so the copy is only told that its time is
+// over and then left alone until it stands. Then, as before the get-up was played, its tasks are cleared at once: without
+// that it often stood there and took no walk order.
+// The native's last argument is "for good": with TRUE the ped lies on until its tasks are cleared, also once its time is set
+// to 0, and stands without an animation. Seen in the game (24-12): with FALSE and a long time it starts to get up 0.1 s
+// after its time is set to 0, or once its ragdoll lies still, and stands 3 to 5 s after it. Not the first time a ped is
+// knocked out: it then lies on for good (11 of 11 peds; our own player's gets up), and now and then a later time too (2 of
+// 12). Told to lie down again before its time ends, it gets up, the first time or not (19 falls, none lay on); told twice
+// in the same frame it does not (0 of 2), so its time ends kAgainMs later.
+constexpr int kKnockedMs = 3600000;    // lies until told, never this long
+constexpr uint64_t kAgainMs = 40;      // two frames or more
+constexpr uint64_t kUpStartMs = 2500;  // still lying this long, with no get-up playing: stood up at once
 constexpr uint64_t kUpGraceMs = 200;   // neither lying nor getting up: between the two for a moment, or done
-constexpr uint64_t kUpMaxMs = 3500;    // the whole of it, at most
+// Its get-up said to be over, it is often still half way up and goes on: over once its head has been up for a moment.
+constexpr float kUpHeadM = 0.4f;         // the head over the ped's own position; 0.5 to 0.7 standing, below 0 on the ground
+constexpr uint64_t kUpBlendMs = 400;
+constexpr uint64_t kUpSettleMs = 1500;   // or this long after, wherever its head is
+constexpr uint64_t kUpMaxMs = 6500;    // the whole of it, at most
 constexpr float kUpLeaveM = 1.5f;      // its player went this far from where it got up: cut, or the copy stays behind
 struct GetUp {
     enum Do : uint8_t { WAIT, STOOD, LEFT, NONE, LONG };  // all but WAIT: it is over now (and why)
@@ -483,8 +493,8 @@ struct GetUp {
         from[0] = x;
         from[1] = y;
     }
-    // Each frame: whether the copy lies (a ragdoll) or gets up, and where its player is.
-    Do step(uint64_t now, bool lies, bool gettingUp, float x, float y) {
+    // Each frame: whether the copy lies (a ragdoll) or gets up, whether its head is up, and where its player is.
+    Do step(uint64_t now, bool lies, bool gettingUp, bool headUp, float x, float y) {
         if (gettingUp) played = true;
         if (std::hypot(x - from[0], y - from[1]) > kUpLeaveM) return LEFT;
         if (now - at >= kUpMaxMs) return LONG;
@@ -492,8 +502,8 @@ struct GetUp {
             sinceNeither = 0;
             return !gettingUp && !played && now - at >= kUpStartMs ? NONE : WAIT;
         }
-        if (played) return STOOD;
         if (!sinceNeither) sinceNeither = now;
+        if (played) return now - sinceNeither >= (headUp ? kUpBlendMs : kUpSettleMs) ? STOOD : WAIT;
         return now - sinceNeither >= kUpGraceMs ? NONE : WAIT;
     }
 };
@@ -737,7 +747,8 @@ inline int firstFreeSeat(const std::vector<bool>& occupied, int except = -2) {
 // reaches that pose and not up to delay_max_ms before (an older client reads the first 5 bytes and sends 5).
 constexpr uint8_t NODE_MOTION = 6;
 // NODE_CONTROLS (7), on a vehicle: i8 steering (-127 left .. 127 right as the game reads it), u8 throttle, u8 brake,
-// u8 handbrake (0..255).
+// u8 handbrake (0..255); then, after 0.3.9 and only while backing up, u8 how hard (0..255): the game says it as a throttle
+// under 0. A receiver that does not know it reads the first 4 bytes: no throttle, as before.
 constexpr uint8_t NODE_CONTROLS = 7;
 // EVENT_MELEE (5): u8 phase (1 starts or changes target, 0 ends), u16 target's net id (0: no one, the air), u64
 // weapon, f32 x y z where we are; then, only when we start a move, u32 its melee action hash (an older reader reads
@@ -821,20 +832,22 @@ inline bool motionDue(Q& queue, uint32_t drawnAt, uint64_t now, MotionNode& show
 }
 
 struct Controls {
-    float steer = 0, throttle = 0, brake = 0, handbrake = 0;  // -1..1, 0..1, 0..1, 0..1
+    float steer = 0, throttle = 0, brake = 0, handbrake = 0;  // -1..1, -1..1 (under 0: backing up), 0..1, 0..1
 };
 // The throttle against the brake with the handbrake off, as the game wants them for a burnout.
 inline bool burnoutPedals(const Controls& c) { return c.throttle > 0.3f && c.brake > 0.3f && c.handbrake <= 0; }
 inline uint8_t unit8(float v) { return static_cast<uint8_t>(std::lround((v < 0 ? 0 : v > 1 ? 1 : v) * 255.f)); }
 inline std::vector<uint8_t> controlsData(const Controls& c) {
     float s = c.steer < -1 ? -1 : c.steer > 1 ? 1 : c.steer;
-    return {static_cast<uint8_t>(static_cast<int8_t>(std::lround(s * 127.f))), unit8(c.throttle), unit8(c.brake),
-            unit8(c.handbrake)};
+    std::vector<uint8_t> d{static_cast<uint8_t>(static_cast<int8_t>(std::lround(s * 127.f))), unit8(c.throttle), unit8(c.brake),
+                           unit8(c.handbrake)};
+    if (const uint8_t back = unit8(-c.throttle)) d.push_back(back);
+    return d;
 }
 inline bool readControls(const std::vector<uint8_t>& d, Controls& c) {
     if (d.size() < 4) return false;
     c.steer = static_cast<int8_t>(d[0]) / 127.f;
-    c.throttle = d[1] / 255.f;
+    c.throttle = d.size() > 4 && d[4] ? d[4] / -255.f : d[1] / 255.f;
     c.brake = d[2] / 255.f;
     c.handbrake = d[3] / 255.f;
     return true;
