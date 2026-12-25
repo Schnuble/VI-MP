@@ -291,8 +291,8 @@ bool armAt(Ped p, gear::Pointing& point, PointSpine& spine, uint64_t now, bool l
         if (local && reach.active) {
             const float turn = reach.turn(spine.bound());
             if (turn != 0 && ENTITY::GET_ENTITY_SPEED(p) < 0.1f && !ENTITY::IS_ENTITY_IN_AIR(p) &&
-                !PED::IS_PED_FALLING(p) && !PED::IS_PED_CLIMBING(p) && !PED::IS_PED_SWIMMING(p) &&
-                !PED::IS_PED_JUMPING(p))
+                !pedread::read(p, pedread::State::falling) && !pedread::read(p, pedread::State::climbing) &&
+                !pedread::read(p, pedread::State::swimming) && !pedread::read(p, pedread::State::jumping))
                 PED::SET_PED_DESIRED_HEADING(p, h + turn);
         }
         auto hand = reach.aim(point.at, pos.x, pos.y, pos.z, h, now, spine.bound(), spine.arm.clavicle != 0);

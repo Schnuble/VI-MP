@@ -4577,7 +4577,6 @@ void deletePed(Remote& rm) {
     dropBlip(rm);
     if (!rm.spawned) return;
     if (rm.kind == ENTITY_PLAYER) gearsync::releasePed(rm.ped);
-    if (ENTITY::DOES_ENTITY_EXIST(rm.ped)) {
     if (entity_view::exists(rm.ped)) {
         pedactivity::releasePhone(rm);
         ENTITY::SET_ENTITY_AS_MISSION_ENTITY(rm.ped, TRUE, TRUE);
