@@ -1356,6 +1356,7 @@ struct Remote : anim::CopyFight {
     bool spawned = false;
     uint8_t npcReaction = 0;  // latest NPC_REACT for this continuous scope, even before the copy exists
     handheld::Copy phoneCopy; // scoped to this player replica, never retained by raw handle
+    Entity phoneObject{};
     Ped lipsPed{};             // lipsFrame: the copy its mouth was last set on, and whether it was set talking
     bool lipsTalking = false;
     uint64_t nextSpawnTry = 0;
@@ -4463,6 +4464,7 @@ void deletePed(Remote& rm) {
             logf("player copy: disappearance not confirmed (scope=%llu)", (unsigned long long)rm.playerSpawn.occurrence);
     }
     rm.phoneCopy = {};
+    rm.phoneObject = {};
     rm.spawned = false;
     rm.ped = Ped{};
     forgetBodyPlayback(rm);
@@ -6541,6 +6543,7 @@ void drive(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer) {
     if (!entity_view::exists(rm.ped)) {
         logf("player %u (%s): the game removed our ped; creating it again", id, rm.name.c_str());
         rm.phoneCopy = {};
+        rm.phoneObject = {};
         rm.spawned = false;
         rm.ped = Ped{};
         forgetBodyPlayback(rm);
@@ -11656,7 +11659,7 @@ void tickBody() {
         bool stale = it->first != kMirrorId && rm.lastSeen && now - rm.lastSeen > 5000;
         if (stale && !rm.left && !rm.stale) {
             logf("player %u (%s): no news for 5 s, removed (kept 60 s in case its news comes again)", it->first, rm.name.c_str());
-            pedactivity::suspendPhone(it->first, rm, now);
+            // Drop this body's phone, but keep the cached activity for its replacement.
             deletePed(rm);
             rm.stale = true;
             if (rm.kind == ENTITY_PLAYER) {
@@ -11672,6 +11675,7 @@ void tickBody() {
         }
         if (rm.left || (rm.stale && now - rm.staleSince > 60000)) {
             deletePed(rm);
+            pedactivity::forget(it->first);
             it = g_remotes.erase(it);
         } else {
             ++it;

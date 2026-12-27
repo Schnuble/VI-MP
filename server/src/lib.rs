@@ -3111,6 +3111,13 @@ impl Core {
                 if !self.flood.node(id, net, node, self.now) {
                     return;
                 }
+                // Never cache a phone pose that existing observers ignore. A new observer
+                // must get the same last valid activity and version on entering scope.
+                if node == vimp_proto::NODE_ACTIVITY && data.first() == Some(&vimp_proto::ACT_PHONE)
+                    && (net != id || e.kind != ENTITY_PLAYER || vimp_proto::read_activity(&data).is_none())
+                {
+                    return;
+                }
                 if node == NODE_PLATE {
                     self.on_plate(id, net, version, data);
                     return;
@@ -5704,6 +5711,26 @@ mod tests {
         core.on_datagram(addr(n), &Msg::Hello { version: VERSION, name: format!("P{n}") }.encode(), now);
         core.on_datagram(addr(n), &blob(1, blob::KIND_HELLO_COMBAT, vec![]), now);
         core.by_addr[&addr(n)]
+    }
+
+    #[test]
+    fn phone_activity_rejects_malformed_foreign_and_stale_updates_before_caching() {
+        use vimp_proto::{activity, ACT_PHONE, NODE_ACTIVITY};
+
+        let mut core = Core::new(Config::default());
+        let owner = join(&mut core, 1, 0);
+        let other = join(&mut core, 2, 0);
+        let node = |version, data| Item::Node { net: owner, node: NODE_ACTIVITY, version, data };
+        let held = activity(ACT_PHONE, 0, 0, 10);
+        let call = activity(ACT_PHONE, 0, 0, 6);
+        core.on_item(owner, node(3, held.clone()));
+        core.on_item(other, node(4, call.clone()));
+        core.on_item(owner, node(4, vec![ACT_PHONE]));
+        core.on_item(owner, node(4, activity(ACT_PHONE, 0, 0, 0)));
+        core.on_item(owner, node(2, call.clone()));
+        assert_eq!(core.entities[&owner].nodes[&NODE_ACTIVITY], (3, held));
+        core.on_item(owner, node(4, call.clone()));
+        assert_eq!(core.entities[&owner].nodes[&NODE_ACTIVITY], (4, call));
     }
 
     /// A hit that says it was thrown at a life that is over does nothing; one at this life, or that does not say, does.

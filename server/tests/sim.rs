@@ -466,6 +466,46 @@ fn a_display_name_reaches_who_sees_the_player_and_who_joins_later() {
 }
 
 #[test]
+fn phone_activity_and_its_clear_reach_late_joiners_only_on_the_player() {
+    use vimp_proto::{activity, ACT_PHONE, NODE_ACTIVITY};
+
+    let mut w = World::new(Conditions::bad(0.10), 7);
+    let a = w.add("A");
+    let owner = w.id(a);
+    w.cl[a].claim(1, ENTITY_VEHICLE);
+    w.run(2000, |w| w.walk(a, at(0.0)));
+    let car = w.cl[a].mine[&1];
+    let t = w.local(a);
+    w.cl[a].send_vehicle_move(car, at(1.0), t);
+    let phone = activity(ACT_PHONE, 0, 0, 10);
+    w.cl[a].set_node(owner, NODE_ACTIVITY, phone.clone());
+    w.cl[a].set_node(car, NODE_ACTIVITY, phone.clone());
+    w.run(1500, |w| w.walk(a, at(0.0)));
+
+    let b = w.add("B");
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(2.0));
+    });
+    assert_eq!(w.cl[b].remotes[&owner].nodes[&NODE_ACTIVITY].1, phone);
+    assert!(!w.cl[b].remotes[&car].nodes.contains_key(&NODE_ACTIVITY));
+    let away = activity(0, 0, 0, 0);
+    w.cl[a].set_node(owner, NODE_ACTIVITY, away.clone());
+    w.run(1500, |w| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(2.0));
+    });
+    assert_eq!(w.cl[b].remotes[&owner].nodes[&NODE_ACTIVITY].1, away);
+
+    let c = w.add("C");
+    w.run(2000, |w| {
+        w.walk(a, at(0.0));
+        w.walk(c, at(4.0));
+    });
+    assert_eq!(w.cl[c].remotes[&owner].nodes[&NODE_ACTIVITY].1, away);
+}
+
+#[test]
 fn a_vehicles_state_node_reaches_whoever_joins_later() {
     let mut w = World::new(Conditions::bad(0.10), 7);
     let a = w.add("A");

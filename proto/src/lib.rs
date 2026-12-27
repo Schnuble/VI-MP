@@ -2110,8 +2110,10 @@ pub fn read_melee(d: &[u8]) -> Option<(u8, u16, u64, [f32; 3], u32)> {
     Some((phase, target, weapon, [f(0), f(1), f(2)], action))
 }
 
+pub const ACT_PHONE: u8 = 2;
+
 /// S5: NODE_ACTIVITY data: `u8 kind` (0 none, 1 scenario, 2 phone, 3 converse, 4 hands up), `u32 scenario_hash`, `u16 target_net`, `u8 flags`.
-/// For an on-foot player phone, flags encodes its observed state + 1; zero is unspecified.
+/// For a player's phone, flags encodes its observed state + 1. Kind 0 puts the phone away.
 pub fn activity(kind: u8, scenario_hash: u32, target_net: u16, flags: u8) -> Vec<u8> {
     let mut v = Vec::with_capacity(8);
     v.push(kind);
@@ -2125,12 +2127,15 @@ pub fn read_activity(d: &[u8]) -> Option<(u8, u32, u16, u8)> {
     if d.len() < 8 {
         return None;
     }
-    Some((
-        d[0],
-        u32::from_le_bytes(d[1..5].try_into().ok()?),
-        u16::from_le_bytes([d[5], d[6]]),
-        d[7],
-    ))
+    let kind = d[0];
+    let scenario = u32::from_le_bytes(d[1..5].try_into().ok()?);
+    let target = u16::from_le_bytes([d[5], d[6]]);
+    let flags = d[7];
+    // Match handheld::fromFlag. A legacy zero is unspecified and must not clear a valid pose.
+    if kind == ACT_PHONE && (d.len() != 8 || scenario != 0 || target != 0 || !matches!(flags, 1 | 5 | 6 | 10 | 14 | 15)) {
+        return None;
+    }
+    Some((kind, scenario, target, flags))
 }
 
 /// S9: NODE_NPC_REACT data: `u8 reaction` (0 none, 1 flinch, 2 knockdown, 3 hands_up, 4 flee, 5 cower), `u16 actor_net`, `u32 t`.
@@ -3045,6 +3050,24 @@ mod tests {
         let s = "ñ".repeat(40);
         assert!(clip(&s).len() <= MAX_NAME);
         assert!(clip(&s).chars().all(|c| c == 'ñ'));
+    }
+
+    #[test]
+    fn phone_activity_accepts_only_known_states_and_no_extra_fields() {
+        for flags in 0..=u8::MAX {
+            let data = activity(ACT_PHONE, 0, 0, flags);
+            let known = matches!(flags.checked_sub(1), Some(0 | 4 | 5 | 9 | 13 | 14));
+            assert_eq!(read_activity(&data), known.then_some((ACT_PHONE, 0, 0, flags)));
+        }
+        let mut data = activity(ACT_PHONE, 0, 0, 10);
+        assert_eq!(read_activity(&data[..7]), None);
+        data.push(0);
+        assert_eq!(read_activity(&data), None);
+        assert_eq!(read_activity(&activity(ACT_PHONE, 1, 0, 10)), None);
+        assert_eq!(read_activity(&activity(ACT_PHONE, 0, 1, 10)), None);
+        // Other activity kinds retain their extensible format.
+        data[0] = 1;
+        assert_eq!(read_activity(&data), Some((1, 0, 0, 10)));
     }
 
     #[test]

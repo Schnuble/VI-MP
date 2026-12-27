@@ -9,25 +9,32 @@ inline int known(int s) {
 }
 inline int fromFlag(uint8_t flags) { return known(static_cast<int>(flags) - 1); }
 inline bool closing(int s) { return s == 5 || s == 14; }
+// State 9 controls the owner's shoulder camera. GTA reports 0 on a copy,
+// even when it was created directly in 9 (entering scope with the screen up).
+// Ask the game to put the phone away instead of starting a closing pose.
+inline int replicaPose(uint8_t flags) {
+    const int state = fromFlag(flags);
+    if (closing(state)) return away;
+    return state == 9 ? 0 : state;
+}
 enum class Action { None, Make, Change, Drop };
 struct Copy {
     bool ours = false, confirmed = false, contested = false;
     int desired = away, put = away, prior = away;
     unsigned attempts = 0;
-    uint64_t next = 0, cleanupSince = 0;
+    uint64_t next = 0, attachUntil = 0;
     void desire(int want) {
         if (desired == want) return;
         desired = want;
         attempts = 0;
-        next = cleanupSince = 0;
+        next = 0;
         if (want == away) contested = false;
     }
     bool due(uint64_t now) const { return (ours || (desired != away && !contested)) && now >= next; }
     Action decide(uint64_t now, int actual, bool sameModel) {
         next = now + 1000;
         if (ours && actual != away) {
-            // Do not change or take down a resource's replacement. The native exposes
-            // state and model, not a unique phone handle.
+            // The caller verifies the held object and its model before allowing writes.
             if (!sameModel || (actual != put && actual != prior)) {
                 ours = false; contested = desired != away;
                 return Action::None;
@@ -41,6 +48,8 @@ struct Copy {
             return Action::None;
         }
         if (contested) return Action::None;
+        // Destroy can outlast the sender's close/reopen sequence.
+        if (!ours && closing(actual)) { next = now + 100; return Action::None; }
         if ((!ours && actual != away) || (ours && confirmed && actual == away)) {
             // A resource already owns a phone, or the engine removed our known one early.
             // Do not recreate until the sender reports away and starts another occurrence.

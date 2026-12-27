@@ -1,5 +1,5 @@
 // S5: Pedestrian activity sync (scenarios, phone use, conversations) via NODE_ACTIVITY (14).
-// Scenario sync is always on. Handheld phone rendering is experimental until in-game validation.
+// L10: on-foot phone poses share this lane. Only a state number crosses the wire.
 // Ours: the game confirms the hash before it goes in the node, including scenarios asked by scripts. The most
 // recent local resource request is only a fallback for when the active type cannot be read. An unknown type goes
 // as kind 1 with hash 0, which a receiver leaves alone. Theirs: the copy plays it as a stance
@@ -43,17 +43,12 @@ struct State {
     std::map<uint16_t, Rec> want;
     std::map<uint16_t, Rec> applied;
     bool handsOff = false, handsUp = false;  // off: the game failed; up: ours are
+    int phone = handheld::away;
     uint64_t handsAt = 0, stepAt = 0, sumAt = 0, modelRequested = 0, retryModelAfter = 0;
     uint32_t sessionStartAskSeq = 0; // requests from a prior connection are not hints
     uint32_t txCount = 0, rxCount = 0, applyCount = 0, errCount = 0;
 } g;
 
-// Local test builds can opt in before the two-client lifecycle check.
-#if defined(VIMP_EXPERIMENTAL_HANDHELD_PHONE) && VIMP_EXPERIMENTAL_HANDHELD_PHONE
-constexpr bool kHandheldEnabled = true;
-#else
-constexpr bool kHandheldEnabled = false;
-#endif
 constexpr uint32_t kHandheldBuild = 1794606036u;  // 1.0.2.1
 constexpr uint64_t kFreeRoamPhone = 0x27FF07A669B198F4ull;
 inline void releaseModel() {
@@ -67,7 +62,9 @@ inline void reset() {
     g.retryModelAfter = 0;
     g.sessionStartAskSeq = scripts::lastScenarioAsk().seq;
     g.phoneReadFault = g.phoneWriteFault = false;
-    g.handsUp = false;
+    g.handsUp = g.handsOff = g.broken = false;
+    g.handsAt = g.stepAt = 0;
+    g.phone = handheld::away;
     g.sent.clear();
     g.want.clear();
     g.applied.clear();
@@ -187,13 +184,13 @@ constexpr uint64_t kReadPhone = 0xA0567FFC02A30D36ull;
 constexpr uint64_t kCreatePhone = 0x2EFDEBB5CEDC5AA1ull;
 constexpr uint64_t kSetPhone = 0xC0E4642E65478112ull;
 constexpr uint64_t kDestroyPhone = 0x90BBF18029130F9Dull;
-constexpr uint64_t kPhoneModel = 0xC9C4698B309482AEull;
+constexpr uint64_t kHeldItem = 0x58EB2497FA5FEFF1ull; // _GET_ITEM_INTERACTION_ENTITY_FROM_PED
 inline bool readPhone(Ped ped, int& out) {
     __try { out = gta::invoke<int>(kReadPhone, ped); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
-inline bool readModel(Ped ped, uint64_t& out) {
-    __try { out = gta::invoke<uint64_t>(kPhoneModel, ped); return true; }
+inline bool heldItem(Ped ped, Entity& out) {
+    __try { out = gta::invoke<Entity>(kHeldItem, ped, 0u); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 inline bool writePhone(Ped ped, handheld::Action act, int state) {
@@ -240,16 +237,26 @@ inline void phoneFault(const char* step) {
     logf("activity: remote phone %s failed; updates stopped for this session", step);
 }
 inline bool phoneEligible(const Remote& rm) {
-    return kHandheldEnabled && rm.kind == ENTITY_PLAYER && ::vimp::gamehost::runtime_info().game_build_stamp() == kHandheldBuild &&
-           rm.ped != PLAYER::PLAYER_PED_ID();
+    return rm.kind == ENTITY_PLAYER && rm.ped.valid() &&
+           ::vimp::gamehost::runtime_info().game_build_stamp() == kHandheldBuild && rm.ped != PLAYER::PLAYER_PED_ID();
 }
-inline bool readCopyPhone(const Remote& rm, int& actual, bool& sameModel) {
-    uint64_t model = 0;
-    if (!readPhone(rm.ped, actual) || (rm.phoneCopy.ours && !readModel(rm.ped, model))) {
-        phoneFault("state/model read");
+inline bool readCopyPhone(Remote& rm, uint64_t now, int& actual, bool& matches) {
+    Entity item{};
+    if (!readPhone(rm.ped, actual) || (rm.phoneCopy.ours && !heldItem(rm.ped, item))) {
+        phoneFault("state/item read");
         return false;
     }
-    sameModel = model == kFreeRoamPhone;
+    // On 1.0.2.1 the pose can be visible about half a second before the
+    // phone attaches. Keep a pending change or close until we can verify it.
+    auto& c = rm.phoneCopy;
+    if (now && c.ours && !rm.phoneObject.valid() && !item.valid() && now < c.attachUntil) {
+        c.next = now + 100;
+        return false;
+    }
+    // A resource can replace our object with the very same model and pose.
+    matches = item.valid() && (!rm.phoneObject.valid() || item == rm.phoneObject) &&
+              modelKeyOf(item) == kFreeRoamPhone;
+    if (matches) rm.phoneObject = item;
     return true;
 }
 // Called only for an existing replica. On a retained corpse/seat, keep ownership
@@ -260,31 +267,29 @@ inline void releasePhone(Remote& rm, uint64_t now) {
     if (!c.ours || (now && now < c.next) || !phoneEligible(rm) || !pedOrdersOk(rm.ped)) return;
     int actual = handheld::away;
     bool sameModel = false;
-    if (!readCopyPhone(rm, actual, sameModel)) { c = {}; return; }
-    // Model attachment can lag a successful create. Recheck for up to 10 s on a
-    // retained replica, but never guess or write if it still cannot be identified.
-    if (now && actual == handheld::away && !c.confirmed && !sameModel) {
-        if (!c.cleanupSince) c.cleanupSince = now;
-        if (now - c.cleanupSince < 10000) { c.next = now + 500; return; }
+    if (!readCopyPhone(rm, now, actual, sameModel)) {
+        if (g.phoneWriteFault) { c = {}; rm.phoneObject = {}; }
+        return;
     }
     if (c.decide(now, actual, sameModel) == handheld::Action::Drop &&
         !writePhone(rm.ped, handheld::Action::Drop, handheld::away)) phoneFault("cleanup");
     c = {};
+    rm.phoneObject = {};
 }
 inline void suspendPhone(uint16_t id, Remote& rm, uint64_t now) {
     // Don't re-open the last phone after death, loss of authority or boarding.
     // A later legitimate activity update can open it when the replica can move.
-    if (!kHandheldEnabled || rm.kind != ENTITY_PLAYER) return;
+    if (rm.kind != ENTITY_PLAYER) return;
     auto it = g.want.find(id);
     if (it != g.want.end() && it->second.kind == ACT_PHONE) g.want.erase(it);
     releasePhone(rm, now);
 }
 inline void phoneRemote(uint16_t id, Remote& rm, uint64_t now) {
-    if (!kHandheldEnabled || rm.kind != ENTITY_PLAYER || id == kMirrorId || id == g_myId) return;
+    if (rm.kind != ENTITY_PLAYER || id == kMirrorId || id == g_myId) return;
     // Called only after remoteOrdersOk and after verifying that the copy exists.
     const auto it = g.want.find(id);
     const auto want = it != g.want.end() && it->second.kind == ACT_PHONE
-                    ? handheld::fromFlag(it->second.flags) : handheld::away;
+                    ? handheld::replicaPose(it->second.flags) : handheld::away;
     auto& c = rm.phoneCopy;
     if (want == handheld::away && !c.ours && c.desired == handheld::away) return;
     if (!phoneEligible(rm)) return;
@@ -298,7 +303,7 @@ inline void phoneRemote(uint16_t id, Remote& rm, uint64_t now) {
     if (!c.due(now)) return;
     int actual = handheld::away;
     bool sameModel = false;
-    if (!readCopyPhone(rm, actual, sameModel)) return;
+    if (!readCopyPhone(rm, now, actual, sameModel)) return;
     if (actual == handheld::away && !c.confirmed && !handheld::closing(c.desired) && c.attempts < 4) {
         bool loaded = false;
         if (!guardedHasModel(kFreeRoamPhone, loaded)) { g.phoneWriteFault = true; ++g.errCount; return; }
@@ -318,38 +323,57 @@ inline void phoneRemote(uint16_t id, Remote& rm, uint64_t now) {
         return;
     }
     c.submitted(action, actual);
-    if (action == handheld::Action::Make) releaseModel();
+    if (action == handheld::Action::Make) {
+        rm.phoneObject = {};
+        c.attachUntil = now + 2000;
+        c.next = now + 100;
+        releaseModel();
+    }
     ++g.applyCount;
 }
 
+inline int localPose(Ped me) {
+    if (g.phoneReadFault || ::vimp::gamehost::runtime_info().game_build_stamp() != kHandheldBuild)
+        return handheld::away;
+    int state = handheld::away;
+    if (!readPhone(me, state)) {
+        ++g.errCount;
+        g.phoneReadFault = true;
+        logf("activity: local phone state read failed; phone capture stopped for this session");
+        return handheld::away;
+    }
+    if (handheld::known(state) == handheld::away || ENTITY::IS_ENTITY_DEAD(me) ||
+        PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) return handheld::away;
+    return state;
+}
+
 inline void step(Ped me, uint64_t now) {
-    if (g.modelRequested && now - g.modelRequested >= 10000) {
+    if (g.modelRequested && now >= g.modelRequested && now - g.modelRequested >= 10000) {
         releaseModel();
         g.retryModelAfter = now + 10000;
     }
-    if (g.broken || g_myId < 0) return;
+    if (g_myId < 0) return;
     if (now - g.sumAt >= 60000) {
         if (g.sumAt && (g.txCount || g.rxCount || g.applyCount || g.errCount))
             logf("activity: sent %u, recv %u, applied %u, err %u", g.txCount, g.rxCount, g.applyCount, g.errCount);
         g.sumAt = now;
     }
-    // Hands up at once, ten looks a second; the rest twice a second.
-    bool turned = false;
-    if (me.valid() && now - g.handsAt >= 100) {
-        g.handsAt = now;
-        const bool up = handsUp(me);
-        turned = up != g.handsUp;
-        g.handsUp = up;
-    }
+    // Sample short hand transitions together. Only changes wake the slower scenario check.
+    if (now - g.handsAt < 100) return;
+    g.handsAt = now;
+    const bool up = me.valid() && handsUp(me);
+    const int phone = me.valid() && !up ? localPose(me) : handheld::away;
+    const bool turned = up != g.handsUp || phone != g.phone;
+    g.handsUp = up;
+    g.phone = phone;
     if (!turned && now - g.stepAt < 500) return;
     g.stepAt = now;
     // Check local player activity.
     bool usingScen = false;
-    if (me.valid() && !isUsingScenario(me, usingScen)) {
+    if (!g.broken && me.valid() && !isUsingScenario(me, usingScen)) {
         g.broken = true;
         ++g.errCount;
-        logf("activity: off: IS_PED_USING_ANY_SCENARIO failed (guarded)");
-        return;
+        logf("activity: scenarios off: IS_PED_USING_ANY_SCENARIO failed (guarded)");
     }
     const scripts::ScenarioAsk ask = scripts::lastScenarioAsk();
     const uint32_t hint = activity_choice::hint(ask.hash, ask.ped == me, ask.seq, g.sessionStartAskSeq);
@@ -361,16 +385,9 @@ inline void step(Ped me, uint64_t now) {
     } else if (usingScen) {
         mine.kind = ACT_SCENARIO;
         mine.scenario = scenario.hash;
-    } else if (kHandheldEnabled && me.valid() && !g.phoneReadFault && ::vimp::gamehost::runtime_info().game_build_stamp() == kHandheldBuild
-               && !ENTITY::IS_ENTITY_DEAD(me) && !PED::IS_PED_IN_ANY_VEHICLE(me, FALSE, FALSE, FALSE)) {
-        int state = handheld::away;
-        if (!readPhone(me, state)) {
-            ++g.errCount; g.phoneReadFault = true;
-            logf("activity: local phone state read failed; phone capture stopped for this session");
-        } else if (handheld::known(state) != handheld::away) {
-            mine.kind = ACT_PHONE;
-            mine.flags = static_cast<uint8_t>(state + 1); // zero reserved for old/unspecified kind 2
-        }
+    } else if (phone != handheld::away) {
+        mine.kind = ACT_PHONE;
+        mine.flags = static_cast<uint8_t>(phone + 1); // zero reserved for old/unspecified kind 2
     }
     uint16_t myNet = static_cast<uint16_t>(g_myId);
     if (g.sent[myNet] != mine) {

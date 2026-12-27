@@ -1,5 +1,9 @@
 #include "handheld.h"
+#ifdef NDEBUG
+#undef NDEBUG  // run the state machine checks in Release builds too
+#endif
 #include <cassert>
+#include <initializer_list>
 int main() {
     using namespace handheld;
     for (int i = -256; i < 512; ++i)
@@ -24,6 +28,21 @@ int main() {
     assert(c.decide(1020, 14, true) == Action::Drop);
     c.submitted(Action::Drop, 14);
     assert(!c.due(9000));
+
+    // A previous phone may still be closing when a new call starts. Wait
+    // for the hand to become free without treating the new call as contested.
+    for (int state : {5, 14}) {
+        Copy reopen;
+        reopen.desire(4);
+        assert(reopen.decide(1000, state, true) == Action::None && !reopen.ours);
+        assert(reopen.due(2000) && reopen.decide(2000, away, false) == Action::Make);
+        reopen.submitted(Action::Make, away);
+        assert(reopen.decide(3000, 4, true) == Action::None && reopen.confirmed);
+        reopen.desire(0);  // the sender switched to speaker between snapshots
+        assert(reopen.decide(3010, 4, true) == Action::Change);
+        reopen.submitted(Action::Change, 4);
+        assert(reopen.decide(4010, 0, true) == Action::None && reopen.confirmed);
+    }
 
     Copy late;
     late.desire(5);
