@@ -1,7 +1,6 @@
 // "clearworld" in the chat (also "clearworld peds", "clearworld cars"): deletes, once, the game's own people and
 // cars within 150 m, a few a frame. population.h lowers the densities and calls CLEAR_AREA, but people and parked cars
 // stay (8 to 32 people and 0 to 16 cars within 150 m, 2026-12-10); this is the hand that takes them away.
-// clear_world_every=N (seconds, 0 by default: off) runs it again every N seconds.
 //
 // Included inside vimp.cpp's namespace, after population.h (its pool walk and position reader).
 //
@@ -20,17 +19,18 @@
 //
 // Never deleted: our ped and the car it is in, our cars, the remote players' and cars' copies (and the cars
 // they sit in), the mirror's, any player, anything a script marked as a mission entity (it belongs to a script),
-// and anyone in one of the cars kept. Only the game's own ambient people and cars.
+// and anyone in one of the cars kept. Only the game's own ambient people and cars. The world sweeps also take what the
+// game's street scripts make, in a world without people and traffic (ofStreetScript).
 //
 // The log: "clearworld: start" and "clearworld: done" (a start with no done: the game went down in between),
 // before and after counts within 150 m, one line per entity deleted (model, distance), what was skipped and why,
 // and every native that failed.
 //
-// world_sweep=N (seconds, 2 by default; 0: off): the same job, quietly, every
-// N s within world_sweep_radius (300 m), so the game's own people and cars that the densities, the population sphere
-// and CLEAR_AREA leave (22 to 39 people within 150 m after every clear on 2026-12-12; the sphere's id was -1) go
-// too, and every player sees the same world: players and their cars, and with the server's vimp_worldsync on the
-// people and traffic that are shared (those stay, and those near us we can still share). With a world of our own
+// The world sweep: the same job, quietly, every 2 s (kSweepEveryMs) within 300 m (kSweepRadius), so the game's own
+// people and cars that the densities, the population sphere and CLEAR_AREA leave (22 to 39 people within 150 m after
+// every clear on 2026-12-12; the sphere's id was -1) go too, and every player sees the same
+// world: players and their cars, and with the server's vimp_worldsync on the people and traffic that are shared (those
+// stay, and those near us we can still share). With a world of our own
 // (vimp_worldsync off and vimp_npc_dense or vimp_traffic_dense over 0) that kind is not swept. No chat lines and no line per entity: "world sweep:" every 60 s with
 // what it deleted (and the first failures). A clearworld typed in the chat takes over from a sweep under way.
 #pragma once
@@ -66,10 +66,11 @@ struct Job {
     const char* why = "";
 } g;
 
-uint64_t g_lastAuto = 0;
 bool g_refBroken = false;
 
-// world_sweep's totals, said every 60 s.
+constexpr uint64_t kSweepEveryMs = 2000;
+constexpr float kSweepRadius = 300.0f;  // metres around us
+// Its totals, said every 60 s.
 struct Sweep {
     uint64_t last = 0, saidAt = 0;
     int runs = 0, peds = 0, cars = 0, failed = 0, failSaid = 0;
@@ -85,17 +86,41 @@ bool refTable(uint32_t& capacity, uint32_t& used) {
            readU32(table + 0x10, used);
 }
 
-// Whether one more reference may be made. Said once each time a limit is reached.
+// The game's maker. Mode 0: only a reference the entity has; 2: else a new one.
+bool guardedRef(uintptr_t obj, Entity& out, int mode) {
+    out = Entity{};
+    const uintptr_t base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
+    if (!base || !obj) return false;
+    __try {
+        reinterpret_cast<void (*)(uintptr_t, Entity*, int)>(base + kMakeRefRva)(obj, &out, mode);
+        return out.valid();
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// How many entities of a pool have a reference already; none is made.
+int refsOf(int type) {
+    int n = 0;
+    for (uintptr_t p : poolEntries(type, 8192)) {
+        Entity e;
+        n += guardedRef(p, e, 0);
+    }
+    return n;
+}
+
+// Whether one more reference may be made. Said once each time a limit is reached, with who holds them.
 bool refRoom(refbudget::For who) {
-    static bool saidOf[2] = {};
-    bool& said = saidOf[who == refbudget::For::List];
+    static bool saidOf[3] = {};
+    bool& said = saidOf[static_cast<int>(who)];
     uint32_t capacity = 0, used = 0;
     refTable(capacity, used);
     const uint32_t room = refbudget::room(capacity, used, who);
     if (!room && !said) {
         said = true;
-        logf("references: %u of %u in use: no new ones for %s until some are free", used, capacity,
-             who == refbudget::For::List ? "the objects of GetGamePool" : "the game's own entities");
+        logf("references: %u of %u in use (%d vehicles, %d people, %d objects): no new ones for %s until some are free", used, capacity,
+             refsOf(2), refsOf(3), refsOf(4),
+             who == refbudget::For::List      ? "the objects of GetGamePool"
+             : who == refbudget::For::Objects ? "objects near us"
+                                              : "the game's own entities");
     } else if (said && room > capacity / 8) {
         said = false;
     }
@@ -104,23 +129,33 @@ bool refRoom(refbudget::For who) {
 
 // The reference the entity has, else a new one while refRoom allows it.
 bool guardedMakeRef(uintptr_t obj, Entity& out, refbudget::For who = refbudget::For::Client) {
-    out = Entity{};
-    uintptr_t base = reinterpret_cast<uintptr_t>(vimp::host::gameBase());
-    if (!base || !obj) return false;
-    using Fn = void (*)(uintptr_t, Entity*, int);
-    __try {
-        const auto make = reinterpret_cast<Fn>(base + kMakeRefRva);
-        make(obj, &out, 0);  // only one it has
-        if (out.valid() || !refRoom(who)) return out.valid();
-        make(obj, &out, 2);
-        return out.valid();
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return guardedRef(obj, out, 0) || (refRoom(who) && guardedRef(obj, out, 2));
 }
 
 // A reference for a pool pointer, checked both ways; false: not usable.
 bool refOf(uintptr_t obj, Entity& out, refbudget::For who = refbudget::For::Client) {
     if (!guardedMakeRef(obj, out, who)) return false;
     return resolveEntity(&out) == obj && ENTITY::DOES_ENTITY_EXIST(out);
+}
+
+struct ObjectAt {
+    uintptr_t ptr = 0;
+    float at[3] = {};
+    float d2 = 0;  // from us, squared
+};
+
+// The game's objects, the nearest first: they get a reference before the far ones when few are left.
+std::vector<ObjectAt> objectsByDistance(const float us[3]) {
+    std::vector<ObjectAt> out;
+    for (uintptr_t p : poolEntries(4, 8192)) {
+        ObjectAt o;
+        if (!population::entityPos(p, o.at[0], o.at[1], o.at[2])) continue;
+        o.ptr = p;
+        for (int i = 0; i < 3; ++i) o.d2 += (o.at[i] - us[i]) * (o.at[i] - us[i]);
+        if (std::isfinite(o.d2)) out.push_back(o);
+    }
+    std::sort(out.begin(), out.end(), [](const ObjectAt& a, const ObjectAt& b) { return a.d2 < b.d2; });
+    return out;
 }
 
 bool stillNew(uintptr_t p);  // below: a person made a moment ago, not judged yet
@@ -143,6 +178,38 @@ bool guardedBool(uint64_t hash, Entity e, bool& out) {
         out = gta::invoke<BOOL>(hash, e) != 0;
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+// The game's own scripts that put people and cars in the street whatever the densities say, all of them mission entities.
+// Measured on 27 December 2026 (build 1.0.2.1, people and traffic at 0): 15 cars each of the first two and up to 25
+// people of the four stood on one street for good. Deleted, the cars did not come back; asked to exit, the first two
+// scripts started again within the second and made them again. The names are the ones whose joaat is the hash.
+constexpr Hash kStreetScripts[] = {
+    0xCBC14F15,  // compoundpttyabandonedcommunitycenter
+    0x889F3695,  // compoundpttyhouselockup
+    0x71BD9CF7,  // nieauthored
+    0x9513BB24,  // emergentrobbery: makes its two people again every few seconds
+};
+
+// The script that owns a mission entity; 0: not known. GET_ENTITY_SCRIPT gives the id of its thread, not a hash.
+Hash guardedOwner(Entity e) {
+    __try {
+        const int thread = static_cast<int>(ENTITY::GET_ENTITY_SCRIPT(e));
+        return thread > 0 ? SCRIPT::_GET_HASH_OF_THREAD(thread) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return 0; }
+}
+
+// Whether a mission entity goes with the game's own people and cars: a street script made it, in freeroam (a story
+// needs its scripts' people) and with people and traffic both at 0. Copies and what resources make belong to our own
+// thread. Any other script's stays, and is named in the log once.
+bool ofStreetScript(Entity e) {
+    if (!freeroam::g.on || npcsync::makes() || npcsync::local() || trafficsync::makes() || trafficsync::local()) return false;
+    const Hash owner = guardedOwner(e);
+    const bool street = std::find(std::begin(kStreetScripts), std::end(kStreetScripts), owner) != std::end(kStreetScripts);
+    static std::unordered_set<uint32_t> said;
+    if (said.size() < 32 && said.insert(static_cast<uint32_t>(owner)).second)
+        logf("world sweep: mission entities of script %08X %s", static_cast<uint32_t>(owner), street ? "are deleted" : "are kept");
+    return street;
 }
 
 void countNear(Ped me, int& peds, int& vehs) {
@@ -284,7 +351,7 @@ bool start(Ped me, bool peds, bool cars, const char* why, float radius = kRadius
                 ++j.skipBad;
                 continue;
             }
-            if (mission) {
+            if (mission && !(quiet && ofStreetScript(t.ref))) {
                 ++j.skipMission;
                 continue;
             }
@@ -453,6 +520,8 @@ void doomStep(Ped me, uint64_t now) {
     for (int k = 0; k < 2; ++k) g_doom.late[k] = g_doom.again[k] = g_doom.back[k] = 0;
 }
 
+size_t peopleCount() { return poolEntries(3, 8192).size(); }
+
 // The people the game holds, for the log when it refuses one: copies and ours, a script's or marked for deletion, its own.
 std::string peopleHeld(Ped me) {
     int n = 0, kept = 0, mission = 0, own = 0, dead = 0, away = 0;
@@ -481,11 +550,12 @@ std::string peopleHeld(Ped me) {
 
 // world_sweep_new: a person the game has just made goes at once. Every frame the ped pool is walked (pointers only,
 // a few hundred slots); a pointer not there the frame before is new, and if it is the game's own person (not ours,
-// not a remote player's copy or a person in one of their cars, not shared, not a mission entity, not a player) it is
-// deleted that same frame, wherever it is: no radius, so none is seen walking far off either. Up to kNewPerFrame a
-// frame; the rest the next. With people or traffic made and shared (vimp_worldsync) a new person is judged kNewPedWaitMs
+// not a remote player's copy or a person in one of their cars, not shared, not a player, not a mission entity unless a
+// street script made it: ofStreetScript) it is deleted that same frame, wherever it is: no radius, so none is seen
+// walking far off either. Up to kNewPerFrame a frame; the rest the next. With people or traffic made and shared (vimp_worldsync) a new person is judged kNewPedWaitMs
 // later: it may be a driver not yet in its car, and the game takes most back at once (3 in 4 within 0.1 s of some 430 a
-// second on 2026-12-23). Until then nobody shares or sweeps it (stillNew). world_sweep stays for whatever this misses. "world sweep new:" every 60 s in the log.
+// second on 2026-12-23). Until then nobody shares or sweeps it (stillNew). world_sweep stays for whatever this misses.
+// "world sweep new:" every 60 s in the log.
 constexpr int kNewPerFrame = 16;
 constexpr uint64_t kNewPedWaitMs = 300;
 struct NewPeds {
@@ -555,7 +625,8 @@ void newPedsStep(Ped me, uint64_t now) {
                 continue;
             }
             bool mission = false, player = false;
-            if (!guardedBool(0xB24B442EEC7E6F09ull, ref, mission) || mission ||   // IS_ENTITY_A_MISSION_ENTITY
+            // IS_ENTITY_A_MISSION_ENTITY
+            if (!guardedBool(0xB24B442EEC7E6F09ull, ref, mission) || (mission && !ofStreetScript(ref)) ||
                 !guardedBool(0x73934974EDACB3CBull, ref, player) || player) {     // IS_PED_A_PLAYER
                 ++g_new.kept;
                 continue;
@@ -597,12 +668,12 @@ void newPedsStep(Ped me, uint64_t now) {
 }
 
 // world_sweep_new for cars: a car the game makes, anywhere on the map, goes once it has been there kNewCarWaitMs.
-// The 2 s world_sweep only reaches world_sweep_radius (300 m), and the police cars, fire engines, ambulances and buses
+// The 2 s world_sweep only reaches kSweepRadius (300 m), and the police cars, fire engines, ambulances and buses
 // the game still sends out with its traffic off were seen driving about further off. Every frame the vehicle pool is
 // walked (pointers only); a pointer not there the frame before is new. After kNewCarWaitMs (our own copies and a
 // resource's CreateVehicle are made mission entities a few frames after they appear in the pool) it is deleted, with
-// the game's own people in it, unless it is ours, a remote player's copy (or the car one sits in), a mission entity,
-// or someone in it is a player, one of our copies or a mission entity. Up to kNewPerFrame a frame. Its first pass
+// the game's own people in it, unless it is ours, a remote player's copy (or the car one sits in), a mission entity (but
+// a street script's goes), or someone in it is a player, one of our copies or a mission entity. Up to kNewPerFrame a frame. Its first pass
 // takes every car already in the pool as new, so the ones left from before the world was emptied go too.
 // "world sweep cars:" every 60 s in the log, and the model of each car kept as a mission entity (the first 12).
 constexpr uint64_t kNewCarWaitMs = 1500;
@@ -675,7 +746,7 @@ void newCarsStep(Ped me, uint64_t now) {
             ++g_newCars.kept;
             continue;
         }
-        if (mission) {
+        if (mission && !ofStreetScript(ref)) {
             ++g_newCars.mission;
             uint64_t model = modelOf(ref);
             if (g_newCars.missionSaid.size() < kNewCarsSaid && g_newCars.missionSaid.insert(model).second)
@@ -690,7 +761,7 @@ void newCarsStep(Ped me, uint64_t now) {
             if (!r.valid() || !ENTITY::DOES_ENTITY_EXIST(r)) continue;
             uintptr_t rp = resolveEntity(&r);
             bool rMission = false, rPlayer = false;
-            if (!rp || keep.count(rp) || !guardedBool(0xB24B442EEC7E6F09ull, r, rMission) || rMission ||
+            if (!rp || keep.count(rp) || !guardedBool(0xB24B442EEC7E6F09ull, r, rMission) || (rMission && !ofStreetScript(r)) ||
                 !guardedBool(0x73934974EDACB3CBull, r, rPlayer) || rPlayer) {  // IS_ENTITY_A_MISSION_ENTITY, IS_PED_A_PLAYER
                 keepCar = true;
                 break;
@@ -800,27 +871,20 @@ void step(Ped me, uint64_t now) {
     }
     // world_sweep: the world up.
     bool up = me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && vimp::gamehost::GameCamera::is_screen_faded_in();
-    if (g_cfg.worldSweep > 0 && up) {
+    if (up) {
         if (!g_sweep.last) g_sweep.last = g_sweep.saidAt = now;  // the first one N s after the world is up
-        if (now - g_sweep.last >= static_cast<uint64_t>(g_cfg.worldSweep) * 1000) {
+        if (now - g_sweep.last >= kSweepEveryMs) {
             g_sweep.last = now;
             const bool peds = !npcsync::local(), cars = !trafficsync::local();  // a world of our own stays
-            if (peds || cars) start(me, peds, cars, "world_sweep", g_cfg.worldSweepRadius, true);
+            if (peds || cars) start(me, peds, cars, "world_sweep", kSweepRadius, true);
         }
         if (now - g_sweep.saidAt >= 60000) {
             if (g_sweep.peds || g_sweep.cars || g_sweep.failed)
                 logf("world sweep: deleted %d people and %d cars within %.0f m in the last %llu s (%d sweeps, %d failed)",
-                     g_sweep.peds, g_sweep.cars, g_cfg.worldSweepRadius, (unsigned long long)((now - g_sweep.saidAt) / 1000),
+                     g_sweep.peds, g_sweep.cars, kSweepRadius, (unsigned long long)((now - g_sweep.saidAt) / 1000),
                      g_sweep.runs, g_sweep.failed);
             g_sweep.saidAt = now;
             g_sweep.peds = g_sweep.cars = g_sweep.failed = g_sweep.runs = 0;
-        }
-    }
-    if (g_cfg.clearWorldEvery > 0 && me.valid() && !DLC::GET_IS_LOADING_SCREEN_ACTIVE() && vimp::gamehost::GameCamera::is_screen_faded_in()) {
-        if (!g_lastAuto) g_lastAuto = now;  // the first one N s after the world is up
-        if (now - g_lastAuto >= static_cast<uint64_t>(g_cfg.clearWorldEvery) * 1000) {
-            g_lastAuto = now;
-            start(me, true, true, "clear_world_every");
         }
     }
 }

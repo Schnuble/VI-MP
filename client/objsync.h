@@ -14,6 +14,7 @@
 #pragma once
 
 namespace movedsync { void answered(const std::vector<uint8_t>& b); }  // movedsync.h, after this
+namespace doorsync { void answered(const std::vector<uint8_t>& b); }   // doorsync.h, after that
 
 namespace objsync {
 
@@ -62,13 +63,14 @@ inline void reset() {
 
 inline void hello() {
     reset();
-    sendBlob(KIND_HELLO_OBJECTS, {static_cast<uint8_t>(OBJECTS_TRUE_BROKEN | moved::OBJECTS_MOVES)});  // movedsync.h
+    sendBlob(KIND_HELLO_OBJECTS, {static_cast<uint8_t>(OBJECTS_TRUE_BROKEN | moved::OBJECTS_MOVES | doors::OBJECTS_DOORS)});  // movedsync.h, doorsync.h
 }
 
 inline bool onBlob(uint8_t kind, const std::vector<uint8_t>& b) {
     if (kind == KIND_HELLO_OBJECTS) {
         g.active = true;
         movedsync::answered(b);
+        doorsync::answered(b);
         logf("objects: server shares broken/looted world objects");
         return true;
     }
@@ -136,13 +138,13 @@ inline void step(Ped me, uint64_t now) {
         float dx = rec.pos[0] - at.x, dy = rec.pos[1] - at.y, dz = rec.pos[2] - at.z;
         if (dx * dx + dy * dy + dz * dz <= 85.f * 85.f) nearby.push_back(&rec);
     }
-    for (uintptr_t p : poolEntries(4, 2048)) {
-        float x = 0, y = 0, z = 0;
-        if (!population::entityPos(p, x, y, z)) continue;
-        float d2 = (x - at.x) * (x - at.x) + (y - at.y) * (y - at.y) + (z - at.z) * (z - at.z);
-        if (d2 > r2) continue;
+    const float us[3] = {at.x, at.y, at.z};
+    for (const clearworld::ObjectAt& o : clearworld::objectsByDistance(us)) {
+        if (o.d2 > r2) break;
+        const uintptr_t p = o.ptr;
+        const float x = o.at[0], y = o.at[1], z = o.at[2];
         Entity ref;
-        if (!clearworld::refOf(p, ref) || !ENTITY::DOES_ENTITY_EXIST(ref)) continue;
+        if (!clearworld::refOf(p, ref, refbudget::For::Objects) || !ENTITY::DOES_ENTITY_EXIST(ref)) continue;
         uint32_t model = static_cast<uint32_t>(modelOf(ref));
         if (!model) continue;
         uint64_t k = objKey(model, x, y, z);

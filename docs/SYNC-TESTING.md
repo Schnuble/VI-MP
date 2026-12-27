@@ -66,6 +66,18 @@ Terminal 3, the game:
 About 15 seconds after you join you are taken to an airport runway and the bots line up in front of you. If not, type
 `/synctest` in the chat (`Enter`), on foot. The name over each bot says what it does.
 
+To check clothes, `--copy-look <your name>` dresses the bots as you are dressed, and again each time you change. Put one
+next to you and compare the two:
+
+    .\vimp-bot.exe --server 127.0.0.1:7788 --count 1 --radius 0 --speed 0 --center <x>,<y>,<z> --copy-look <your name>
+
+To be fought yourself, `--fights <your name>` sends the fighting lanes (`melee`, `brawl`, `rival`, `grab`) at you instead of
+at each other:
+
+    .\vimp-bot.exe --server 127.0.0.1:7788 --synctest --lanes brawl --fights <your name>
+
+Stand still in front of it: you lose health, and the bot must not.
+
 **Keep the game open between rounds:** stop the bots with Ctrl+C, wait until they are gone and start the next ones.
 Watch each round for at least 2 minutes, from 8 to 15 m, with the bots on screen: the game may stop animating what the
 camera does not see.
@@ -90,9 +102,10 @@ camera does not see.
 | B16 | `vehhealth,detach,tyrewindow,dirt` | D10, D11, D12, D17 | Damage appears and goes with the repair |
 | B17 | `--suite crowd --count 40` instead of `--lanes` | Q9 | Your FPS before and with the bots; how many move in jumps |
 | B18 | `walk,run,shoot,car` with your game limited to about 20 FPS | Q7 | What gets worse compared with your usual FPS |
-| B19 | `emote,pose,wave` | L9 | Each animation begins and ends without a jump and goes on until its bot stops it; `wave` greets while its legs walk |
+| B19 | `emote,pose,wave,hands` | L9 | Each animation begins and ends without a jump and goes on until its bot stops it; `wave` greets while its legs walk; `hands` keeps its hands up for 25 s |
+| B20 | `carry,carried` | I4 | The one carried goes along with the one who carries it, without trailing or pushing it, and walks back once let go |
 
-`swim` goes alone. These pairs always go together: `duel,victim`, `brawl,rival`, `grab,held`, `gunner,driveby` and
+`swim` goes alone. These pairs always go together: `duel,victim`, `brawl,rival`, `grab,held`, `carry,carried`, `gunner,driveby` and
 `melee,shoot`. `vimp-bot --list-lanes` prints every lane; [SYNC-TEST-CHECKLIST.md](SYNC-TEST-CHECKLIST.md) says in
 more detail what each one must show.
 

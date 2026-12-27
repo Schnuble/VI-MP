@@ -1,4 +1,4 @@
-// VI:MP's own base in the game: what joins the client to GTA VI. Compiled into vimp.asi; nothing is exported.
+// VI:MP's own base in the game: what joins the client to GTA VI. Compiled into vimp.dll; nothing is exported.
 //
 // It finds the game image the layer mapped, binds the natives by their own ids, and runs the client's script on the
 // game's script update thread, with the keyboard, the pads, the 2D overlay and entity spawning beside it.
@@ -12,9 +12,9 @@
 namespace vimp::host {
 
 // ---- Start ----------------------------------------------------------------
-// Finds the game and starts everything, on a thread of its own. Call it once, from vimp.asi's DllMain; `self` is the
-// module the logs and the overlay's files are looked up beside.
-void start(HMODULE self);
+// Finds the game and starts everything, on a thread of its own. Call it once, from the client's DllMain; `self` is its
+// module. False when this copy stays off: another one plays in this game, or an older client beside it does.
+bool start(HMODULE self);
 
 // ---- Scripts --------------------------------------------------------------
 // A script's main function runs as a fiber on the game's script update
@@ -64,6 +64,12 @@ struct PadState {
 };
 BOOL readPads(PadState* out);
 
+// ---- Native console -------------------------------------------------------
+// Shut until the client says this server allows it (vimp_dev_tools): its key goes to the client like any other and
+// vimp-natives.run waits. Shutting it closes it, drops what was queued and stops a trace. `typing`: the
+// player writes somewhere else (the chat, F8, a page), so the key does not open it. Every frame, script thread.
+void allowConsole(bool on, bool typing);
+
 // ---- Overlay drawing ------------------------------------------------------
 // GTA VI has no script drawing natives, so a 2D overlay is drawn on top of the
 // game window. Coordinates are 0..1 of the window, origin top left.
@@ -71,9 +77,10 @@ BOOL readPads(PadState* out);
 // rgba = 0xRRGGBBAA (alpha 0 = skip, anything else is drawn).
 void drawRect(float x, float y, float w, float h, uint32_t rgba);
 // size: text height as a fraction of window height. align: 0 left, 1 centre, 2 right.
+constexpr int kMonoText = 4;  // added to `align`: Consolas instead of Segoe UI
 void drawText(const char* utf8, float x, float y, float size, uint32_t rgba, int align);
-// A PNG, JPEG, BMP, GIF or TIFF file; a relative path is relative to vimp.asi's
-// folder. Returns a texture id for drawImage, or -1 when the file isn't there.
+// A PNG, JPEG, BMP, GIF or TIFF file; a relative path is relative to the client's
+// data folder (datadir.h). Returns a texture id for drawImage, or -1 when the file isn't there.
 // Load once, draw every frame.
 int loadTexture(const char* utf8Path);
 // h <= 0 keeps the image's aspect ratio. opacity 0..1.

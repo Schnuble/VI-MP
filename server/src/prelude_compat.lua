@@ -407,6 +407,8 @@ if IS_SERVER then
 	function GetEntityHeading(ent) return host.entity_heading(tonumber(ent) or 0) or 0.0 end
 	function GetEntityModel(ent) return host.entity_model(tonumber(ent) or 0) or 0 end
 	function GetEntityHealth(ent) return host.entity_health(tonumber(ent) or 0) or 0 end
+	-- The wanted stars a player's own game shows them; 0 for a client that does not say them (0.3.9 and older).
+	function GetPlayerWantedLevel(player) return host.entity_stars(tonumber(player) or 0) or 0 end
 	function GetSelectedPedWeapon(ped)
 		local weapon = host.entity_weapon(tonumber(ped) or 0)
 		return weapon == 0 and UNARMED or weapon or 0
@@ -562,6 +564,18 @@ if not IS_SERVER then
 	function SetDiscordRichPresenceAssetSmallText(text) host.discord_presence(5, text) end
 	function SetDiscordRichPresenceAction(index, label, url)
 		if index == 0 or index == 1 then host.discord_presence(6 + 2 * index, label, url) end
+	end
+	-- A point of the screen (0 to 1 from the top left) in the world: where it lies on the camera's near plane, and the
+	-- direction from the camera through it. The camera is the one the game draws with; its angles are in radians here.
+	function GetWorldCoordFromScreenCoord(screenX, screenY)
+		local at, rot = GetFinalRenderedCamCoord(), GetFinalRenderedCamRot(2)
+		local cp, sp, cy, sy, cr, sr = math.cos(rot.x), math.sin(rot.x), math.cos(rot.z), math.sin(rot.z), math.cos(rot.y), math.sin(rot.y)
+		local forward, flat, up = vector3(-sy * cp, cy * cp, sp), vector3(cy, sy, 0.0), vector3(sy * sp, -cy * sp, cp)
+		local half = math.tan(math.rad(GetFinalRenderedCamFov()) / 2)
+		local x, y = (screenX * 2 - 1) * half * GetAspectRatio(), (1 - screenY * 2) * half
+		-- roll turns the picture around the way it looks
+		local ray = forward + flat * (x * cr + y * sr) + up * (y * cr - x * sr)
+		return at + ray * GetFinalRenderedCamNearClip(), ray / #ray
 	end
 end
 -- The profiler (docs/CONSOLE.md): a scope of the script's own in the recording. One left open ends with its thread's turn.

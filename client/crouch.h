@@ -18,7 +18,7 @@
 
 namespace crouch {
 
-constexpr float kDropOn = 0.28f;    // m below standing: crouched (duck_drop_m)
+constexpr float kDropOn = 0.28f;    // m below standing: crouched
 constexpr float kDropOff = 0.15f;   // m below standing: up again
 constexpr uint64_t kHoldMs = 150;   // held this long before it counts (a stumble, a landing)
 constexpr float kMinOff = 0.15f;    // an offset outside these is a bad read (no head bone, a ragdoll)
@@ -26,6 +26,7 @@ constexpr float kMaxOff = 1.6f;
 constexpr float kSettle = 0.002f;   // how fast the standing height comes down a frame while standing
 constexpr float kRiseCap = 0.10f;
 constexpr uint64_t kRiseMs = 3000;
+constexpr int kTaskTries = 3;  // the crouch task is given up for a body once this many tries did not lower its head
 
 enum class Evidence { pending, lowered, unchanged };
 
@@ -107,7 +108,7 @@ struct Head {
     void reset() { *this = Head{}; }
 
     // offset: the head bone's height over the ped's position this frame; onFoot: walking, standing or running (not in a
-    // vehicle, jumping, falling, climbing, swimming or ragdoll). dropOn: duck_drop_m. Returns whether it crouches.
+    // vehicle, jumping, falling, climbing, swimming or ragdoll). dropOn: how far below counts. Returns whether it crouches.
     bool step(float offset, bool onFoot, uint64_t now, float dropOn = kDropOn) {
         upright = false;
         if (!onFoot || offset < kMinOff || offset > kMaxOff) {

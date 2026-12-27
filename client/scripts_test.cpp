@@ -25,6 +25,7 @@
 #include "blip_scale.h"
 #include "gameevents.h"
 #include "kvp_namespace.h"
+#include "map_text.h"
 #include "scripts.h"
 #include "scriptvehiclejobs.h"
 #include "voice.h"
@@ -97,6 +98,10 @@ uint64_t* vimp::host::runNative() {
         float fraction;
         memcpy(&fraction, &g_pushed[2], sizeof fraction);
         g_fuelLevel = 60.0f * fraction;
+    } else if (g_nativeId == 0x2FAB58182347222Aull && g_pushedN == 3 && g_pushed[1] && g_pushed[2]) {
+        const float low[4] = {-1.0f, -2.0f, -0.5f, 0}, high[4] = {1.0f, 2.0f, 1.5f, 0};
+        memcpy(reinterpret_cast<void*>(g_pushed[1]), low, sizeof low);
+        memcpy(reinterpret_cast<void*>(g_pushed[2]), high, sizeof high);
     } else if (g_nativeId == 0xD77EC09603574DC0ull && g_pushedN) {  // GET_WATER_HEIGHT: writes, whatever it was given
         const float height = 1.5f;
         memcpy(reinterpret_cast<void*>(g_pushed[g_pushedN - 1]), &height, sizeof height);
@@ -495,6 +500,8 @@ int blipNameTest() {
             mapError("map_unavailable", SetMapCategoryIcon("shops", key))
             mapError("map_unavailable", CreateMapCategory("shops", "Shops", key))
         end
+        mapError("picture_missing", SetMapCategoryIcon("shops", "none.png"))
+        mapError("picture_missing", CreateMapCategory("shops", "Shops", "html/none.PNG"))
         mapError("invalid_highlight", SetMapCategoryHighlighted("shops", 1))
         mapError("map_unavailable", SetMapCategoryHighlighted("shops", true))
         mapError("map_unavailable", SetMapCategoryIcon("shops", 0xEF408E04))
@@ -516,6 +523,9 @@ int blipNameTest() {
         mapError("map_unavailable", AddMapHeading("shops", "Food"))
         mapError("map_unavailable", SetBlipMapGroup(pin, nil))
         mapError("map_unavailable", RemoveMapCategory("shops"))
+        mapError("unknown_element", SetMapElementVisible("clock", false))
+        mapError("invalid_visibility", SetMapElementVisible("cash", 1))
+        assert(SetMapElementVisible("cash", false) == true and SetMapElementVisible("cash", true) == true)
         mapError("invalid_handle", SetBlipDescription(0, "Opening hours"))
         mapError("not_owned", SetBlipDescription(102, "Opening hours"))
         mapError("invalid_text", SetBlipDescription(pin, false))
@@ -672,6 +682,10 @@ int sessionTest() {
         local armed, weapon = Citizen.InvokeNative(0x465FE2ABC5781BB4, me, true)
         assert(armed == true and weapon == 0x362C337E)
         assert(GetCurrentPedWeapon(me) == false)  -- the bool as it was given: none is false
+        for _, given in ipairs({{1}, {1, Citizen.PointerValueVector(), Citizen.PointerValueVector()}}) do
+            local low, high = GetModelDimensions(table.unpack(given))
+            assert(low.y == -2.0 and high.z == 1.5)
+        end
         -- A native that needs pointers and got none: it must not write to 0, 1 or 7 (this would close the test).
         local one, two = GetVehicleColours(me, Citizen.PointerValueInt(), Citizen.PointerValueInt())
         assert(one == 11 and two == 22)
@@ -905,6 +919,9 @@ int settingTest() {
         assert(not pcall(RegisterVimpSetting, "a", "Label", "number", false))
         assert(not pcall(RegisterVimpSetting, "a", "Label", "boolean", 1))
         assert(not pcall(GetVimpSetting, "missing"))
+        -- kept from resources: the call does nothing and the script goes on
+        assert(StatIdSetInt(1, 2) == false and QueueSavegameOperation(0) == false and ViCrashNowInt(1) == nil)
+        assert(Citizen.InvokeNative(0x25B9A814D864F969, 0) == false)
         assert(not pcall(SetResourceKvp, "__vimp_setting:show", "1"))
         assert(not pcall(GetResourceKvpString, "__vimp_setting:show"))
         RegisterVimpSetting("show", "Show panel", "boolean", false)
@@ -996,17 +1013,13 @@ int drawingTest() {
         if (std::strstr(line, "shot answer: nil not drawn")) ++g_shotAnswers;
     };
     env.measureResourceText = [](const std::string& text, float size) { return static_cast<float>(text.size()) * size; };
-    env.enabled = false;
-    scripts::init(env, ".");
-    startTestResource("scripts_off", "DrawVimpRect(0, 0, 1, 1, 0, 1)");
-    if (scripts::running() != 0 || !scripts::drawCommands().empty()) ++g_errors;
-    scripts::reset();
-
-    env.enabled = true;
+    env.resourceDrawSize = [](float& width, float& height) { width = 2560; height = 1440; };  // 16:9 at ui_scale 0.75
     scripts::init(env, ".");
     scripts::beginDrawFrame();
     startTestResource("first", R"lua(
         assert(MeasureVimpText("abc", 10, "plain") == 30)
+        local drawW, drawH = GetVimpDrawSize()
+        assert(drawW == 2560 and drawH == 1440)
         assert(PressVimpPhoneButton() == false)  -- no game: nothing to press
         assert(not pcall(MeasureVimpText, "x", 10, "plain\0bad"))
         assert(not pcall(MeasureVimpText, string.rep("a", 257), 10, "plain"))
@@ -1014,6 +1027,8 @@ int drawingTest() {
         assert(not pcall(DrawVimpRect, 0/0, 0, 1, 1, 0, 1))
         assert(not pcall(DrawVimpRect, 0, 0, -1, 1, 0, 1))
         assert(not pcall(DrawVimpRect, 0, 0, 1, 1, 0, 2))
+        assert(not pcall(DrawVimpRect, 0, 0, 1, 1, 0x1000000, 1))
+        assert(not pcall(DrawVimpText, "a", 0, 0, 10, "plain", -1, 1, 0))
         assert(not pcall(DrawVimpPlate, 0/0, 0, 1, 1, 0, 1))
         assert(not pcall(DrawVimpPlate, 0, 0, -1, 1, 0, 1))
         assert(not pcall(DrawVimpPlate, 0, 0, 1, 1, 0x1000000, 1))
@@ -1108,9 +1123,19 @@ int pauseTest() {
         ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_KEYMAPPING_MENU'), false, -1)
         ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_LANDING_MENU'), false, -1)
         ActivateFrontendMenu(GetHashKey('FE_MENU_VERSION_MP_PAUSE'), false, -1)
+        assert(SetGameInterfaceOption('compass', 'off'))
+        assert(SetGameInterfaceOption('hit_markers', false))
+        assert(SetGameInterfaceOption('minimap_size', 1))
+        assert(SetGameInterfaceOption('ammo', 'off') and SetGameInterfaceOption('ammo', nil))
+        local ok, why = SetGameInterfaceOption('radar', 'off')
+        assert(not ok and why == 'unknown option')
+        ok, why = SetGameInterfaceOption('minimap_size', 'off')
+        assert(not ok and why == 'invalid value')
     )lua");
+    if (scripts::interfaceAsks().all.size() != 3) ++g_errors;
     if (g_blocked != 2 || g_settings != 2 || g_pauses != 1) ++g_errors;
     scripts::reset();
+    if (!scripts::interfaceAsks().all.empty()) ++g_errors;  // they went with the resource
     std::printf(g_errors ? "pause test failed: %d (blocked %d, settings %d, pause %d)\n" : "pause test passed\n", g_errors,
                 g_blocked, g_settings, g_pauses);
     return g_errors ? 1 : 0;
@@ -1208,7 +1233,8 @@ int vehicleJobsTest() {
 
 int g_pedAsks = 0, g_pedAnims = 0, g_pedDeletes = 0, g_pedTicks = 0;
 bool g_pedFar = false;
-std::string g_pedStops;
+std::string g_pedStops, g_effectStops;
+std::vector<scripts::Env::EffectAsk> g_effects;
 
 // CreatePed and what a shop's clerk needs, the game answered by stubs: ticket n is made as ped 0x5000 + n on the third
 // look, and ticket 3 is refused.
@@ -1242,12 +1268,25 @@ int pedTest() {
     };
     env.pedTakesOrders = [](Entity e) { return e.b != 7 || !g_pedFar; };
     env.takesHealth = env.pedTakesOrders;
+    static std::vector<std::array<int, 2>> looks;
+    env.looked = [](Entity e, int visible, int alpha) {
+        if (!e.valid()) ++g_errors;
+        looks.push_back({visible, alpha});
+    };
+    static int alarmsOn = 0, alarmsOff = 0;
+    env.alarmSet = [](Entity e, bool has) { !e.valid() ? ++g_errors : has ? ++alarmsOn : ++alarmsOff; };
     env.playPedAnim = [](Entity e, const scriptpeds::Anim& a) -> const char* {
         if (e.b != 7) return "not a ped CreatePed made";
         if (!a.dict || !a.clip || a.ms != (g_pedAnims ? 1500 : -1)) ++g_errors;
         ++g_pedAnims;
         return nullptr;
     };
+    env.startEffect = [](const std::string&, const scripts::Env::EffectAsk& a, const char** why) -> int {
+        g_effects.push_back(a);
+        *why = a.attached && a.on.b != 7 ? "the entity is gone" : nullptr;
+        return *why ? 0 : a.looped ? 4321 : 1;
+    };
+    env.effectsResourceStopped = [](const std::string& res) { g_effectStops += res + ";"; };
     scripts::init(env, ".");
     startTestResource("no_thread", R"lua(
         local function isVehicle(key) return Citizen.InvokeNative(0xD21824F5CAB09D98, key) end
@@ -1256,6 +1295,12 @@ int pedTest() {
         assert(math.type(model) == 'integer' and model == 0xffffffff12345678)
         assert(GetEntityModel(ped) == model)
         IsModelAVehicle(model)       -- return-to-argument round-trip, not just a literal
+        SetEntityVisible(ped, false, false)
+        SetEntityAlpha(ped, 120, false)
+        ResetEntityAlpha(ped)
+        SetEntityVisible(ped, true, 0)
+        SetVehicleAlarm(ped, true)
+        SetVehicleAlarm(ped, false)
         isVehicle(0xffffffff7fffffff) -- just below signed int32
         isVehicle(-2147483648)       -- legacy signed JOAAT
         isVehicle(-1)                -- legacy signed JOAAT
@@ -1275,6 +1320,14 @@ int pedTest() {
         assert(not ok and err:find('outside a thread'))
     )lua");
     if (g_pedAsks) ++g_errors;
+    if (alarmsOn != 1 || alarmsOff != 1) {
+        printf("SetVehicleAlarm: both tell the client, once each (%d, %d)\n", alarmsOn, alarmsOff);
+        ++g_errors;
+    }
+    if (looks != std::vector<std::array<int, 2>>{{0, -1}, {-1, 120}, {-1, 255}, {1, -1}}) {
+        std::printf("FAIL: hiding or fading an entity was not told\n");
+        ++g_errors;
+    }
     if (g_modelArgs != std::vector<uint64_t>{0xFFFFFFFF12345678ull, 0xFFFFFFFF7FFFFFFFull, 0x80000000ull,
             0xFFFFFFFFull, 0xFFFFFFFFull, 0x100000000ull, 0x8000000000000000ull, 0xFFFFFFFF80000000ull,
             0xFFFFFFFFFFFFFFFFull}) {
@@ -1302,6 +1355,16 @@ int pedTest() {
             local ok, why = TaskPlayAnim(PlayerPedId(), 'dict', 'clip', 8.0, -8.0, -1, 1)
             assert(ok == false and why == 'not a ped CreatePed made')
             assert(TaskPlayAnim(clerk, nil, 'clip') == false)
+            local none, no = StartParticleFxLoopedAtCoord('smoke', 1.0, 2.0, 3.0, 0.0, 0.0, 180.0, 2.0, false, true, false, false)
+            assert(none == 0 and no:find('UseParticleFxAsset'))
+            UseParticleFxAsset('core')
+            assert(StartParticleFxLoopedAtCoord('smoke', 1.0, 2.0, 3.0, 0.0, 0.0, 180.0, 2.0, false, true, false, false) == 4321)
+            assert(StartParticleFxNonLoopedAtCoord('smoke', vector3(1.0, 2.0, 3.0), vector3(0.0, 0.0, 0.0), 1.0) == false)
+            UseParticleFxAsset('core')
+            assert(StartNetworkedParticleFxNonLoopedOnEntityBone('smoke', clerk, vector3(1.0, 2.0, 3.0), 0.0, 90.0, 0.0, 12, 1.5, true) == true)
+            UseParticleFxAssetNextCall('core')
+            ok, why = StartNetworkedParticleFxLoopedOnEntity('smoke', PlayerPedId(), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, false, false, false)
+            assert(ok == 0 and why == 'the entity is gone')
             ClearPedTasks(clerk)
             DeletePed(other)
             DeletePed(other)  -- gone already: nothing
@@ -1321,6 +1384,15 @@ int pedTest() {
     expect(g_pedAsks == 3, "three peds asked for");
     expect(g_tasks == 1 && g_taskPed[0] == 0x5001 && g_taskPed[1] == 7, "hands up went to the clerk");
     expect(g_pedAnims == 2, "two animations played");
+    expect(g_effects.size() == 3, "an effect needs its asset named, each time");
+    if (g_effects.size() == 3) {
+        const auto &world = g_effects[0], &bone = g_effects[1], &own = g_effects[2];
+        expect(world.asset && world.name && world.asset != world.name && own.name == world.name && world.looped && !world.shared && !world.attached, "a looped effect of this game only");
+        expect(world.at[2] == 3 && std::fabs(world.turn[2] - 3.14159265f) < 1e-5f && world.scale == 2 && world.axes == 2, "where, its turn in radians, its scale and axes");
+        expect(bone.shared && !bone.looped && bone.attached && bone.on.b == 7 && bone.bone == 12, "one that plays once on a bone, for everyone");
+        expect(bone.at[0] == 1 && std::fabs(bone.turn[1] - 1.5707963f) < 1e-5f && bone.scale == 1.5f && bone.axes == 1, "its offset and turn");
+        expect(own.shared && own.looped && own.attached && own.bone == -1, "a looped one on an entity, for everyone");
+    }
     expect(g_pedDeletes == 1 && g_deletes == 0, "a ped is deleted once, as a ped");
     g_pedFar = true;
     scripts::command("far");
@@ -1334,6 +1406,7 @@ int pedTest() {
     expect(g_tasks == 2, "and again once it can");
     scripts::onBlob(5, std::vector<uint8_t>{'s', 'h', 'o', 'p'});
     expect(g_pedStops == "shop;", "its peds go when the resource stops");
+    expect(g_effectStops == g_pedStops, "and its effects");
     scripts::reset();
     expect(g_pedStops == "shop;no_thread;", "and when the player leaves");
     std::printf(g_errors ? "ped test failed: %d\n" : "ped test passed\n", g_errors);
@@ -1767,7 +1840,30 @@ struct TestShop {
     }
 };
 
+// The scripts' own texts for the game's labels: replaced, shared, taken back, and refused when they are not text.
+bool textEntriesWork() {
+    using namespace map_text;
+    if (given(0x1234) || !put(0x1234, "one") || std::string(given(0x1234)) != "one") return false;
+    const char* one = given(0x1234);
+    if (!put(0x1234, "two") || std::string(one) != "one" || std::string(given(0x1234)) != "two") return false;
+    if (!put(0x2234, "one") || given(0x2234) != one || std::string(given(0x1234)) != "two") return false;  // same place, next free one
+    drop(0x1234);
+    drop(0x9999);
+    if (given(0x1234) || given(0x2234) != one || !put(0x1234, "") || *given(0x1234)) return false;
+    if (put(0, "x") || put(0x564D0001, "x") || put(0x3234, "\xFF") || put(0x3234, std::string(5000, 'x')) || given(0x3234)) return false;
+    drop(0x1234);
+    drop(0x2234);
+    uint32_t n = 3;
+    while (n < 5000 && put(n * 7919, "many")) ++n;
+    return n == 2048 + 1;  // 2048 labels at most, two of them taken above
+}
+
 int tuningTest() {
+    // The streets' table is looked up by halves: every end of it is found, and a code between two is not.
+    if (native_prompts::streetLabel(0x00352E82) != 0x3ABE1031 || native_prompts::streetLabel(0x3F0915AD) == 0 ||
+        native_prompts::streetLabel(0xFFE5560C) != 0x02DD0428 || native_prompts::streetLabel(0x00352E83) != 0 || native_prompts::streetLabel(0) != 0)
+        return fprintf(stderr, "street labels\n"), 1;
+    if (!textEntriesWork()) return fprintf(stderr, "text entries\n"), 1;
     static TestShop shop;
     scripts::Env env;
     env.log = [](const char* line) {
@@ -1780,8 +1876,11 @@ int tuningTest() {
     env.getDrivetrain = [](Entity v, drivetrain::Readings& out) -> const char* {
         if (!v.valid()) return "invalid vehicle";
         out.gear = -1, out.next = 1, out.hasReverse = true, out.ratios = {3.5f, 2.f}, out.temperature = 90.f, out.maxRpm = 6500.f;
-        out.rpm = 3250.f, out.clutch = 1.f;
+        out.rpm = 3250.f, out.clutch = 1.f, out.watched = true, out.wheelRpm = 1500.f;
         return nullptr;
+    };
+    env.setClutch = [](Entity v, float value) -> const char* {
+        return !v.valid() ? "invalid vehicle" : value == 0.25f ? nullptr : "the clutch goes from 0 to 1";
     };
     env.getTuning = [](Entity, tuning::Snapshot& out) { return tuning::snapshot(shop, out); };
     env.restoreTuning = [](Entity, const tuning::Equipment& saved) {
@@ -1793,6 +1892,10 @@ int tuningTest() {
         if (shop.calls) shop.fitted = shop.pending;
         return error;
     };
+    env.getTuningKit = [](Entity, uint32_t& kit, uint32_t& preset) -> const char* {
+        kit = 0x80000001u, preset = 7;
+        return nullptr;
+    };
     env.tuningPartSlot = [](uint32_t item) { return item == 7 ? UINT32_MAX - 1 : 0u; };
     env.setTuningPart = [](Entity, uint32_t slot, uint32_t item) { return tuning::change(shop, slot, item); };
     scripts::init(env, ".");
@@ -1802,10 +1905,16 @@ int tuningTest() {
             assert(nothing == nil and reason == 'invalid vehicle')
             local empty, err = GetVehicleTuning(0)
             assert(empty == nil and err == 'invalid vehicle')
+            assert(AddTextEntry('MY_LABEL', 'text') == false and AddTextEntryByHash(7, 'text') == false) -- no game here
             local key = GetModelKey('thrax')
+            assert(GetLabelText('NO_GAME_HERE') == 'NULL' and GetLabelText(7) == 'NULL' and GetStreetNameFromHashKey(0x3F0915AD) == '')
             assert(key == 0x98616824B640027A)
             local car = CreateVehicle(key, 0, 0, 0, 0)
             local max = 0xFFFFFFFF
+            local kit, preset = GetVehicleTuningKit(car)
+            assert(kit == 0x80000001 and preset == 7)
+            kit, err = GetVehicleTuningKit(0)
+            assert(kit == nil and err == 'invalid vehicle')
             local d = assert(GetVehicleDrivetrain(car))
             assert(d.gear == -1 and d.nextGear == 1 and d.gears == 2 and #d.ratios == 2 and d.ratios[1] == 3.5 and d.turbo == nil)
             assert(d.hasReverse and not d.electric and d.temperature == 90 and d.maxRpm == 6500 and math.type(d.gear) == 'integer')
@@ -1815,6 +1924,12 @@ int tuningTest() {
             for _, bad in ipairs({ 0, 'x', 1.5, {} }) do
                 assert(GetVehicleCurrentGear(bad) == 0 and GetVehicleCurrentRpm(bad) == 0 and GetVehicleGearRatio(bad, 1) == 0)
             end
+            assert(SetVehicleClutch(car, 0.25) == true)
+            local set, whyNot = SetVehicleClutch(car, 2)
+            assert(set == false and whyNot == 'the clutch goes from 0 to 1')
+            assert(select(2, SetVehicleClutch(0, 0.25)) == 'invalid vehicle')
+            assert(not pcall(SetVehicleClutch, car, 'x') and not pcall(SetVehicleClutch, car))
+            assert(d.wheelRpm == 1500 and d.slipping == false)
             local t = assert(GetVehicleTuning(car))
             assert(t.linkedOnly[1] == 99)
             assert(t.model == '0xFEDCBA9876543210' and t.kit == max and t.preset == 1)
@@ -2090,6 +2205,35 @@ int networkTest() {
         assert(Entity(mine).state.location == 'other') -- documented network-ID semantics
         assert(GetEntityStateBagNameFromHandle(mine) == 'entity:300')
         assert(GetStateBagValue(GetEntityStateBagNameFromHandle(mine), 'location') == 'mine')
+        do -- the middle of the screen is where the camera looks; its right edge half a picture to the right; roll turns both
+            local rot = vector3(0.0, 0.0, 0.0)
+            GetFinalRenderedCamCoord = function() return vector3(1.0, 2.0, 3.0) end
+            GetFinalRenderedCamRot = function() return rot end
+            GetFinalRenderedCamFov = function() return 90.0 end
+            GetFinalRenderedCamNearClip = function() return 0.5 end
+            GetAspectRatio = function() return 2.0 end
+            local function at(x, y, wx, wy, wz)
+                local world, dir = GetWorldCoordFromScreenCoord(x, y)
+                assert(#(world - vector3(wx, wy, wz)) < 0.001 and math.abs(#dir - 1.0) < 0.001, tostring(world))
+                assert(#(dir - (world - vector3(1.0, 2.0, 3.0)) / #(world - vector3(1.0, 2.0, 3.0))) < 0.001)
+            end
+            at(0.5, 0.5, 1.0, 2.5, 3.0)
+            at(1.0, 0.5, 2.0, 2.5, 3.0)
+            at(0.5, 0.0, 1.0, 2.5, 3.5)
+            rot = vector3(0.0, 0.0, math.pi / 2)
+            at(1.0, 0.0, 0.5, 3.0, 3.5)
+            rot = vector3(-math.pi / 2, 0.0, 0.0)
+            at(0.5, 0.0, 1.0, 2.5, 2.5)
+            rot = vector3(0.0, math.pi / 2, 0.0)
+            at(1.0, 0.5, 1.0, 2.5, 2.0)
+        end
+        Entity(300).state:set('anchor', true, false)
+        assert(table.concat(GetStateBagKeys('entity:300'), ' ') == 'anchor location' and #GetStateBagKeys('entity:999') == 0)
+        RegisterCommand('netb', function() end, false)
+        RegisterCommand('neta', function() end, false)
+        local own = GetResourceCommands('net')
+        assert(#own == 2 and own[1].name == 'neta' and own[2].name == 'netb' and own[1].resource == 'net' and own[1].arity == -1)
+        assert(#GetRegisteredCommands() == 2 and #GetResourceCommands('nobody') == 0)
         assert(GetEntityStateBagNameFromHandle(other) == 'entity:3')
         assert(GetEntityStateBagNameFromHandle(alone) == nil)
         assert(GetEntityStateBagNameFromHandle(tostring(mine)) == nil)
@@ -2406,7 +2550,7 @@ int main(int argc, char** argv) {
             Writer w(HELLO);
             w.put<uint16_t>(kVersion);
             w.str("scripts_test");
-            // As vimp.asi sends it: an empty install key, an empty password, a session number, then our version.
+            // As vimp.dll sends it: an empty install key, an empty password, a session number, then our version.
             // A server with vimp_min_client_version (its own version by default) turns a HELLO without one away.
             w.put<uint8_t>(0);
             w.put<uint8_t>(0);
