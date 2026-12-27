@@ -201,6 +201,16 @@ struct Env {
     // 0 none asked yet, 1 loading, 2 done, -1 the last one failed (the log says why).
     const char* (*wearOutfitRefs)(const std::string& token) = nullptr;
     int (*outfitRefsState)() = nullptr;
+    // Outfits of local CreatePed actors. Every call carries the calling resource to check ownership.
+    // A null reason means success. Writes can stream over several frames, independently for each ped.
+    const char* (*setPedOutfit)(Entity ped, const std::string& resource, const std::vector<uint32_t>& items,
+                                const std::vector<uint32_t>& variants, bool exact) = nullptr;
+    const char* (*setPedOutfitPiece)(Entity ped, const std::string& resource, uint32_t hash, uint32_t variant, bool remove) = nullptr;
+    const char* (*readPedOutfit)(Entity ped, const std::string& resource, std::vector<std::array<uint32_t, 3>>& rows) = nullptr;
+    const char* (*capturePedOutfitRefs)(Entity ped, const std::string& resource, std::string& token) = nullptr;
+    const char* (*wearPedOutfitRefs)(Entity ped, const std::string& resource, const std::string& token) = nullptr;
+    const char* (*rebuildPedOutfit)(Entity ped, const std::string& resource) = nullptr;
+    int (*pedOutfitState)(Entity ped, const std::string& resource) = nullptr;  // 0 idle, 1 loading, 2 done, -1 failed
     void (*quit)() = nullptr;
     // SetPedBodyShape and the others (bodyshape.h, pedbody.h), on any ped: null when done, otherwise a reason. What a
     // resource holds is put back when it stops (bodyResourceStopped).

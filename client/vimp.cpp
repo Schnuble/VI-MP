@@ -7973,6 +7973,8 @@ std::deque<ScriptCar> g_scriptCars;
 std::map<int, ScriptCar> g_scriptPedsDone;
 scriptvehiclejobs::Registry<Vehicle> g_scriptVehicleJobs;
 scriptpeds::Registry<Entity> g_scriptPeds;
+#include "scriptoutfit.h"
+
 int g_scriptCarTicket = 0;
 int g_scriptCarMaking = 0;
 
@@ -8018,7 +8020,11 @@ int scriptCarResult(const std::string& res, int ticket, Entity* out, bool consum
 void deleteBody(Ped p);
 
 int askScriptPed(const std::string& res, uint64_t model, float x, float y, float z, float heading) {
-    g_scriptPeds.prune([](const Entity& e) { return entity_view::exists(e) != 0; });
+    g_scriptPeds.prune([](const Entity& e) {
+        if (entity_view::exists(e)) return true;
+        osync::forgetScriptOutfit(e);
+        return false;
+    });
     if (const char* why = g_scriptPeds.refused(res)) {
         logf("script ped: %s gets no more: %s", res.c_str(), why);
         return 0;
@@ -8071,13 +8077,17 @@ void scriptPedMake(ScriptCar& c) {
 
 bool deleteScriptPed(Entity ped) {
     if (g_scriptPeds.slotOf(ped) < 0) return false;
+    osync::forgetScriptOutfit(ped);
     deleteBody(ped);
     return true;
 }
 
 void scriptPedsStopped(const std::string& res) {
     const std::vector<Entity> peds = g_scriptPeds.stop(res);
-    for (const Entity& p : peds) deleteBody(p);
+    for (const Entity& p : peds) {
+        osync::forgetScriptOutfit(p);
+        deleteBody(p);
+    }
     if (!peds.empty()) logf("script peds: %zu of %s deleted with it", peds.size(), res.c_str());
 }
 
@@ -12156,6 +12166,13 @@ void scriptMain() {
             logf("outfit: a resource dressed us in %zu items%s: %s", l.size(), variants.empty() ? "" : ", each in its style", ok ? "asked" : why);
             return ok ? 1 : 0;
         };
+        env.setPedOutfit = osync::setPedOutfit;
+        env.setPedOutfitPiece = osync::setPedOutfitPiece;
+        env.readPedOutfit = osync::readPedOutfit;
+        env.capturePedOutfitRefs = osync::capturePedOutfitRefs;
+        env.wearPedOutfitRefs = osync::wearPedOutfitRefs;
+        env.rebuildPedOutfit = osync::rebuildPedOutfit;
+        env.pedOutfitState = osync::pedOutfitState;
         env.scanBones = playerbones::scan;
         env.previewBones = playerbones::preview;
         env.clearBones = playerbones::clear;

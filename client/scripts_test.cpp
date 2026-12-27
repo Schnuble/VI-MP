@@ -856,6 +856,10 @@ int outfitRefsTest() {
         local ok, why = SetPlayerOutfitRefs("v1:sample")
         assert(ok == false and why == "not available")
         assert(GetPlayerOutfitRefsState() == 0)
+        local ped = PlayerPedId()
+        assert(GetPedOutfit(ped) == nil and GetPedOutfitRefs(ped) == nil)
+        assert(not SetPedOutfit(ped, {1}) and not SetPedOutfitRefs(ped, "v1:sample"))
+        assert(not RebuildPedOutfit(ped) and GetPedOutfitState(ped) == -1)
     )lua");
     scripts::reset();
 
@@ -1275,6 +1279,42 @@ int pedTest() {
     };
     static int alarmsOn = 0, alarmsOff = 0;
     env.alarmSet = [](Entity e, bool has) { !e.valid() ? ++g_errors : has ? ++alarmsOn : ++alarmsOff; };
+    static const auto isClerk = [](Entity e, const std::string& res) {
+        return res == "shop" && e.a == 0x5001 && e.b == 7;
+    };
+    env.setPedOutfit = [](Entity e, const std::string& res, const std::vector<uint32_t>& items,
+                          const std::vector<uint32_t>& variants, bool exact) -> const char* {
+        if (!isClerk(e, res)) return "not owned";
+        if (exact) {
+            if (items != std::vector<uint32_t>{42} || !variants.empty()) ++g_errors;
+            return nullptr;
+        }
+        if (items != std::vector<uint32_t>{0xffffffffu, 42} ||
+            variants != std::vector<uint32_t>{0, 0x80000000u}) ++g_errors;
+        return nullptr;
+    };
+    env.setPedOutfitPiece = [](Entity e, const std::string& res, uint32_t hash, uint32_t variant, bool remove) -> const char* {
+        if (!isClerk(e, res) || hash != 42 || variant != (remove ? 5u : 0u)) ++g_errors;
+        return nullptr;
+    };
+    env.readPedOutfit = [](Entity e, const std::string& res, std::vector<std::array<uint32_t, 3>>& rows) -> const char* {
+        if (!isClerk(e, res)) return "not owned";
+        rows.push_back({0xffffffffu, 2, 3});
+        return nullptr;
+    };
+    env.capturePedOutfitRefs = [](Entity e, const std::string& res, std::string& token) -> const char* {
+        if (!isClerk(e, res)) return "not owned";
+        token = "v1:clerk";
+        return nullptr;
+    };
+    env.wearPedOutfitRefs = [](Entity e, const std::string& res, const std::string& token) -> const char* {
+        if (!isClerk(e, res) || token != "v1:clerk") ++g_errors;
+        return nullptr;
+    };
+    env.rebuildPedOutfit = [](Entity e, const std::string& res) -> const char* {
+        return isClerk(e, res) ? nullptr : "busy";
+    };
+    env.pedOutfitState = [](Entity e, const std::string& res) { return isClerk(e, res) ? 2 : 1; };
     env.playPedAnim = [](Entity e, const scriptpeds::Anim& a) -> const char* {
         if (e.b != 7) return "not a ped CreatePed made";
         if (!a.dict || !a.clip || a.ms != (g_pedAnims ? 1500 : -1)) ++g_errors;
@@ -1341,6 +1381,30 @@ int pedTest() {
             local other = CreatePed(4, '0xFBF1DAE41545B75D', vector3(1.0, 2.0, 3.0), 1.5)
             assert(other > 0 and other ~= clerk)
             assert(CreatePed(4, 0xFBF1DAE41545B75D, 1.0, 2.0, 3.0, 1.5) == 0)  -- the game refused it
+
+            assert(SetPedOutfit(clerk, {'0xFFFFFFFF', 42}, {0, 0x80000000}))
+            assert(SetPedOutfit(clerk, {0xffffffff, 42}, {0, 0x80000000}, false))
+            assert(SetPedOutfit(clerk, {42}, nil, true))
+            assert(not SetPedOutfit(clerk, {42}, nil, 'false') and not SetPedOutfit(clerk, {42}, nil, 1))
+            assert(SetPedOutfitPiece(clerk, 42) and SetPedOutfitPiece(clerk, 42, 5, true))
+            local worn = GetPedOutfit(clerk)
+            assert(#worn == 1 and worn[1].hash == 0xffffffff and worn[1].variant == 2 and worn[1].category == 3)
+            local snapshot = GetPedOutfitRefs(clerk)
+            assert(snapshot == 'v1:clerk' and SetPedOutfitRefs(clerk, snapshot))
+            assert(RebuildPedOutfit(clerk) and GetPedOutfitState(clerk) == 2 and GetPedOutfitState(other) == 1)
+            local accepted, reason = RebuildPedOutfit(other)
+            assert(accepted == false and reason == 'busy')
+            local foreign, denied = GetPedOutfit(PlayerPedId())
+            assert(foreign == nil and denied == 'not owned' and not SetPedOutfit(PlayerPedId(), {42}))
+            assert(GetPedOutfitState(0) == -1 and not SetPedOutfit(0, {42}))
+            assert(not SetPedOutfit(clerk, {}) and not SetPedOutfit(clerk, {42, 0}))
+            assert(not SetPedOutfit(clerk, {[1]=42, [3]=1}) and not SetPedOutfit(clerk, {42}, {1, 2}))
+            assert(not SetPedOutfit(clerk, {1.5}) and not SetPedOutfit(clerk, {42}, {-1}))
+            assert(not SetPedOutfit(clerk, {0x100000000}) and not SetPedOutfit(clerk, {'0x1junk'}))
+            assert(not SetPedOutfitPiece(clerk, 42, 0, 'false') and not SetPedOutfitRefs(clerk, 123))
+            local huge = {}
+            for i = 1, 65 do huge[i] = i end
+            assert(not SetPedOutfit(clerk, huge))
 
             local aiming, at = GetEntityPlayerIsFreeAimingAt(PlayerId())
             assert(aiming == true and at == clerk)

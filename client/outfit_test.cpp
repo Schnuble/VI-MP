@@ -83,6 +83,30 @@ int main() {
     check(outfit::piecePack(0x44E21C90u) == 0 && outfit::piecePack(0) == 0, "piece default pack");
     check(outfit::poolVariant(0) == 0x44E21C90u && outfit::poolVariant(0xCF0F312Fu) == 0xCF0F312Fu, "pool default variant");
     check(outfit::piecePack(0xCF0F312Fu) == 0xCF0F312Fu, "piece preserves explicit pack");
+    {
+        outfit::AppliedCheck c;
+        c.wanted = {{11, 0}, {12, 9}};
+        c.start(500, 1000);
+        check(c.due == 1500 && c.observed(1500, nullptr) == 1, "rebuild waits and retries a failed capture");
+        outfit::List worn{{11, 0x44E21C90u}, {12, 8}};
+        check(c.observed(1650, &worn) == 1, "wrong variant is not complete");
+        worn[1].variant = 9;
+        check(c.observed(1800, &worn) == 2, "plain pack and exact variant match");
+        worn.pop_back();
+        check(c.observed(3000, &worn) == -1, "a partial outfit times out");
+        c.wanted.clear();
+        c.removed = 11;
+        check(c.observed(3000, &worn) == -1, "a removal that did not land fails");
+        worn.clear();
+        check(c.observed(3000, &worn) == 2, "verified removal of the last piece");
+        c.removed = 0;
+        c.wanted = {{11, 0}};
+        worn = {{11, 0x44E21C90u}, {12, 9}};
+        check(c.observed(3000, &worn) == 2, "ordinary edits preserve unrelated layers");
+        c.exact = true;
+        check(c.observed(3000, &worn) == -1, "an exact restore detects an extra layer");
+        check(outfit::difference(worn, c.wanted) == outfit::List{{12, 9}}, "only the extra layer needs removing");
+    }
     check(!outfit::pieceExpired(100, 99) && !outfit::pieceExpired(100, 8099) &&
           outfit::pieceExpired(100, 8100), "piece timeout and earlier frame timestamp");
     using namespace outfit;

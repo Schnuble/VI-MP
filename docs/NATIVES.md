@@ -7,11 +7,11 @@ For server-side and client-side APIs, events, commands, and configuration, see [
 
 ## Overview
 
-VI:MP exposes **6,829** GTA VI game natives (build `1.0.2.1`) to client Lua scripts, plus **302** FiveM-compatible & VI:MP scripting API functions and **25** built-in events:
+VI:MP exposes **6,829** GTA VI game natives (build `1.0.2.1`) to client Lua scripts, plus **309** FiveM-compatible & VI:MP scripting API functions and **25** built-in events:
 
 | Category | Count | Notes |
 |---|---:|---|
-| CFX / VI:MP scripting API | 302 | Server, client, and shared framework functions (`prelude.lua` / `prelude_compat.lua`) |
+| CFX / VI:MP scripting API | 309 | Server, client, and shared framework functions (`prelude.lua` / `prelude_compat.lua`) |
 | Built-in events | 25 | Server & client lifecycle, player, combat, entity, and NUI events |
 | Confirmed GTA VI natives | 1,558 | Reviewed names exposed in FiveM PascalCase (`GET_ENTITY_COORDS` -> `GetEntityCoords`), including 63 named by VI:MP |
 | Community-named GTA VI natives | 360 | Names from community databases, brought by contributors (both credited below); not tested in game. Also callable as `N_0x<hash>` |
@@ -71,6 +71,13 @@ Where GTA VI differs from GTA V (async spawning, 64-bit model keys, inventory we
 | `GetPlayerOutfitRefsState` | VI:MP extension: returns the status of the latest SetPlayerOutfitRefs() request. |
 | `RebuildPlayerOutfit` | VI:MP extension: builds what the local player wears again as a whole. |
 | `SetPlayerOutfit` | VI:MP extension: dresses the local player using GTA VI MetaPed item database hashes. |
+| `SetPedOutfit` | Applies items over a local ped's base appearance or restores a complete saved outfit. |
+| `SetPedOutfitPiece` | Puts on or removes a single piece of a local ped's outfit. |
+| `GetPedOutfit` | Reads what a local ped is wearing now. |
+| `GetPedOutfitRefs` | Captures the base appearance of a local ped for SetPedOutfitRefs(). |
+| `SetPedOutfitRefs` | Restores a local ped's base appearance from a snapshot. |
+| `RebuildPedOutfit` | Reloads the ped's original base snapshot and reapplies the changes needed to restore its current outfit exactly. |
+| `GetPedOutfitState` | Returns the state of the latest accepted outfit change for a local ped. |
 | `SetPedBodyShape` | VI:MP extension: holds a ped's body shape on this client, as offsets on its own values. |
 | `GetPedBodyShape` | VI:MP extension: the body offsets held on a ped. |
 | `GetPedBodyControls` | VI:MP extension: the body controls a ped has, with its own values. |

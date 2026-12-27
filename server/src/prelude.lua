@@ -1721,6 +1721,21 @@ if not IS_SERVER then
 		function SetPlayerOutfitRefs(snapshot) return host.set_player_outfit_refs(snapshot) end
 		function GetPlayerOutfitRefsState() return host.player_outfit_refs_state() end
 	end
+	-- Local actors made by this resource with CreatePed. Reads are live. A successful write can
+	-- still be loading. Check the same ped before the next write (0 idle, 1 loading, 2 done, -1 failed).
+	if host.set_ped_outfit then
+		-- Change only the listed pieces by default. Pass true for a complete saved outfit.
+		function SetPedOutfit(ped, items, variants, exact) return host.set_ped_outfit(ped, items, variants, exact) end
+		function SetPedOutfitPiece(ped, hash, variant, remove)
+			if remove == nil then remove = false end
+			return host.set_ped_outfit_piece(ped, hash, variant, remove)
+		end
+		function GetPedOutfit(ped) return host.get_ped_outfit(ped) end
+		function GetPedOutfitRefs(ped) return host.get_ped_outfit_refs(ped) end
+		function SetPedOutfitRefs(ped, snapshot) return host.set_ped_outfit_refs(ped, snapshot) end
+		function RebuildPedOutfit(ped) return host.rebuild_ped_outfit(ped) end
+		function GetPedOutfitState(ped) return host.ped_outfit_state(ped) end
+	end
 	-- The body of any ped here, ours or another player's copy, only on this client. SetPedBodyShape holds offsets on the
 	-- ped's own values of its body controls, { ['334633c1'] = 0.4, ... } (a control's id as hex text, a number or a name such as neck_fat), and
 	-- replaces what was held on the ped; {} gives it its own body back. SetPedBodyScale: 1.0 = its own size. Both return

@@ -79,6 +79,13 @@ public:
             if (slots_[i].ticket && slots_[i].made && slots_[i].ref == ref) return static_cast<int>(i);
         return -1;
     }
+    // A delayed job can check that this is still the ped the resource made.
+    int ticketOf(const Ref& ref, const std::string& res) const {
+        const int i = slotOf(ref);
+        if (i < 0) return 0;
+        const Slot& s = slots_[static_cast<size_t>(i)];
+        return s.res == res ? s.ticket : 0;
+    }
 
 private:
     struct Slot {

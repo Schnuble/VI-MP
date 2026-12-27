@@ -183,6 +183,13 @@ The default timeout is 5,000 ms unless the server replicates `vimp_callback_time
 | `SetPlayerOutfitItem(hash, variant?)` | unsigned 32-bit integers, variant defaults to zero | `ok: bool, reason?: string` | Replaces one occupied non-body slot inferred from the item. Captures the current body and keeps unrelated item variants. True means the game accepted a build request. Check the appearance after streaming. Wait at least 1.5 seconds between requests. |
 | `SetPlayerOutfit(items, variants?)` | `items: (int\|string)[]` (max **64** MetaPed item hashes), `variants: int[]` (the style of each item, at the same place) | `ok: bool, reason?: string` | **VI:MP extension:** dresses local ped in GTA VI MetaPed items (unlisted items come off; without `variants` each in its plain style) and syncs to others within 1–2 s. Items the outfit leaves off (beards, heads and eyes outside the catalog; catalog beards and makeup, which have no slot) go on one by one about 2 s later, on the player and on the copies the others see, when the game has the piece for that body. |
 | `GetPlayerOutfit()` | — | `{hash, variant, category}[]` | **VI:MP extension:** last read MetaPed items worn by local ped (updated 1 Hz). |
+| `SetPedOutfit(ped, items, variants?, exact?)` | 1–64 nonzero uint32 item hashes, optional uint32 variants of equal length, optional boolean `exact` (default `false`) | `ok, reason?` | Dresses [this resource's local ped](#local-ped-outfits). Keeps unrelated pieces by default. Use `true` only with a complete saved outfit including body layers. |
+| `SetPedOutfitPiece(ped, hash, variant?, remove?)` | nonzero uint32 item hash, uint32 variant (default `0`), boolean remove (default `false`) | `ok, reason?` | Adds one piece to the local ped or removes it when `remove` is true. |
+| `GetPedOutfit(ped)` | local ped | `{hash, variant, category}[]` or `nil, reason` | Live read in the same format as `GetPlayerOutfitNow()`. Once per ped every 100 ms. |
+| `GetPedOutfitRefs(ped)` | local ped | `snapshot: string` or `nil, reason` | Captures only the model's base appearance. Call on the new actor before editing. Once per ped every 100 ms. |
+| `SetPedOutfitRefs(ped, snapshot)` | local ped, unchanged snapshot for the same model and game build | `ok, reason?` | Restores the base appearance before you apply saved clothes. |
+| `RebuildPedOutfit(ped)` | local ped | `ok, reason?` | Reloads the original base snapshot and reapplies the differences needed to match the current outfit exactly. Once per ped every 1000 ms. |
+| `GetPedOutfitState(ped)` | local ped | `integer` | Last accepted change on this ped. `0` idle, `1` busy, `2` done, `-1` failed or invalid ped. |
 | `GetSharedNpcs()` | — | table keyed by network ID | Lua. Local ped handles for shared NPCs in scope, including remote copies. Iterate with `pairs`. Handles can change. |
 | `GetSharedNpcOutfit(netId)` | nonzero uint16 | `{hash, variant, category}[]` or `nil, reason` | Lua. Reads the current outfit on the client that owns the NPC. Other clients get `not owner`. An empty or unreadable capture returns `capture failed`. |
 | `RemoveSharedNpcOutfitPiece(netId, hash, variant, category)` | nonzero uint16 ID, three uint32 values from the read (only variant can be zero) | `ok, reason?` | Lua. On the owning client, requests removal only if the hash and category are unique and the variant still matches. A changed or ambiguous item returns `garment changed`. Success means the request was issued. Read again after streaming to confirm. |
@@ -458,6 +465,56 @@ end)
 
 - `TaskHandsUp` on `PlayerPedId()` is seen by the other players, until it ends. The game makes `-1` 20 s; for longer, call
   `UpdateTaskHandsUpDuration(ped, 0)` once the hands are up: they stay up until `ClearPedTasks`.
+
+#### Local ped outfits
+
+Only the resource that created a ped with `CreatePed` can read or dress it with these seven functions.
+Changes stay on this client. The player keeps control of their own ped and the game sends no outfit updates
+for the actor. For a shared NPC use `GetSharedNpcOutfit` and `RemoveSharedNpcOutfitPiece` instead.
+
+On a new actor, call `GetPedOutfitRefs(ped)` before any edits. The snapshot stores only the base look
+(face, skin and base clothes) and requires the same model and game build. After editing, save the live rows
+from `GetPedOutfit(ped)` separately. For a character preview, restore the base snapshot first with
+`SetPedOutfitRefs`. A snapshot from `GetPlayerOutfitRefs()` also works for the same model and build.
+
+- For a few changes, `SetPedOutfit(ped, items, variants)` applies the supplied pieces and leaves unrelated
+  pieces in place. Each variant styles the item at the same index. Omit the array for plain styles.
+- For an exact restore, pass every saved hash and variant from `GetPedOutfit`, including body layers, and
+  set `exact` to `true`. The client verifies the requested pieces before removing extras.
+
+Hashes and variants accept unsigned 32-bit integers or strings with a `0x` prefix and one to eight hex digits.
+Hashes must be nonzero.
+
+Each setter returns `true` when accepted. Only one change can run on a ped at a time. On `false, "busy"`,
+retry later. Check `GetPedOutfitState` before the next change and use `GetPedOutfit` to verify which pieces
+the model actually wears. A failed read returns `nil, reason`. A successful empty read returns an empty table.
+
+```lua
+-- Call from a thread after CreatePed succeeds. Older clients can keep the model's default look.
+local function dressPreview(ped, snapshot, savedRows)
+    if not SetPedOutfit then return false, "unsupported client" end
+    local items, variants = {}, {}
+    for i, row in ipairs(savedRows) do
+        items[i], variants[i] = row.hash, row.variant
+    end
+    local function apply(setter, ...)
+        local ok, reason = setter(ped, ...)
+        if not ok then return false, reason end
+        local state = GetPedOutfitState(ped)
+        while state == 1 do
+            Wait(50)
+            state = GetPedOutfitState(ped)
+        end
+        if state ~= 2 then return false, "outfit failed" end
+        return true
+    end
+    if snapshot then
+        local ok, reason = apply(SetPedOutfitRefs, snapshot)
+        if not ok then return false, reason end
+    end
+    return apply(SetPedOutfit, items, variants, true)
+end
+```
 
 ### Hiding the player
 

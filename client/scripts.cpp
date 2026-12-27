@@ -26,6 +26,7 @@
 #include "script_watch.h"
 #include "scripterror.h"
 #include "scripts.h"
+#include "outfit.h"
 #include "gamehost/natives.h"
 #include "plate.h"
 #include "native_prompts.h"
@@ -3575,9 +3576,7 @@ int readOutfit(lua_State* L) {
     return 2;
 }
 
-int h_get_player_outfit_refs(lua_State* L) {
-    std::string token;
-    const char* why = g_env.captureOutfitRefs ? g_env.captureOutfitRefs(token) : "not available";
+int pushOutfitRefs(lua_State* L, const std::string& token, const char* why) {
     if (why || token.empty()) {
         lua_pushnil(L);
         lua_pushstring(L, why ? why : "capture failed");
@@ -3585,6 +3584,11 @@ int h_get_player_outfit_refs(lua_State* L) {
     }
     lua_pushlstring(L, token.data(), token.size());
     return 1;
+}
+int h_get_player_outfit_refs(lua_State* L) {
+    std::string token;
+    const char* why = g_env.captureOutfitRefs ? g_env.captureOutfitRefs(token) : "not available";
+    return pushOutfitRefs(L, token, why);
 }
 // true once the outfit is loading, or false and why.
 int h_set_player_outfit_refs(lua_State* L) {
@@ -3677,6 +3681,99 @@ int h_clear_bones(lua_State* L) {
     return 0;
 }
 Entity bodyPed(lua_State* L) { return lua_isnumber(L, 1) ? entityOf(lua_tointeger(L, 1)) : Entity{}; }
+
+// A malformed list must never become a partial outfit. Accept numeric hashes and their 0x... form.
+bool outfitHash(lua_State* L, int arg, uint32_t& value) {
+    if (lua_type(L, arg) == LUA_TSTRING) {
+        size_t n = 0;
+        const char* s = lua_tolstring(L, arg, &n);
+        if (n < 3 || n > 10 || s[0] != '0' || (s[1] != 'x' && s[1] != 'X')) return false;
+        const auto r = std::from_chars(s + 2, s + n, value, 16);
+        return r.ec == std::errc{} && r.ptr == s + n;
+    }
+    int ok = 0;
+    const lua_Integer num = lua_tointegerx(L, arg, &ok);
+    if (!ok || num < 0 || num > UINT32_MAX) return false;
+    value = static_cast<uint32_t>(num);
+    return true;
+}
+
+int h_set_ped_outfit(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    if (!ped.valid()) return bodyResult(L, "invalid ped");
+    if (!lua_isnoneornil(L, 4) && !lua_isboolean(L, 4)) return bodyResult(L, "expected boolean");
+    const bool exact = lua_toboolean(L, 4) != 0;
+    const bool styled = !lua_isnoneornil(L, 3);
+    if (!lua_istable(L, 2) || lua_rawlen(L, 2) > outfit::kMax) return bodyResult(L, "invalid items");
+    const lua_Integer n = seqLen(L, 2);
+    if (n <= 0) return bodyResult(L, "invalid items");
+    if (styled && (!lua_istable(L, 3) || lua_rawlen(L, 3) != static_cast<size_t>(n) || seqLen(L, 3) != n))
+        return bodyResult(L, "invalid variants");
+    std::vector<uint32_t> items, variants;
+    for (lua_Integer i = 1; i <= n; ++i) {
+        uint32_t hash = 0;
+        lua_rawgeti(L, 2, i);
+        if (!outfitHash(L, -1, hash) || !hash) return bodyResult(L, "invalid item");
+        lua_pop(L, 1);
+        items.push_back(hash);
+        if (!styled) continue;
+        lua_rawgeti(L, 3, i);
+        if (!outfitHash(L, -1, hash)) return bodyResult(L, "invalid variant");
+        lua_pop(L, 1);
+        variants.push_back(hash);
+    }
+    return bodyResult(L, g_env.setPedOutfit
+        ? g_env.setPedOutfit(ped, vmOf(L)->name, items, variants, exact) : "not available");
+}
+
+int h_set_ped_outfit_piece(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    if (!ped.valid()) return bodyResult(L, "invalid ped");
+    uint32_t hash = 0, variant = 0;
+    if (!outfitHash(L, 2, hash) || !hash) return bodyResult(L, "invalid item");
+    if (!lua_isnoneornil(L, 3) && !outfitHash(L, 3, variant)) return bodyResult(L, "invalid variant");
+    if (!lua_isboolean(L, 4)) return bodyResult(L, "expected boolean");
+    return bodyResult(L, g_env.setPedOutfitPiece
+        ? g_env.setPedOutfitPiece(ped, vmOf(L)->name, hash, variant, lua_toboolean(L, 4) != 0) : "not available");
+}
+
+int h_get_ped_outfit(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    std::vector<std::array<uint32_t, 3>> rows;
+    const char* why = !ped.valid() ? "invalid ped" : g_env.readPedOutfit
+        ? g_env.readPedOutfit(ped, vmOf(L)->name, rows) : "not available";
+    if (!why) return pushOutfit(L, rows, false);
+    lua_pushnil(L);
+    lua_pushstring(L, why);
+    return 2;
+}
+int h_get_ped_outfit_refs(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    std::string token;
+    const char* why = !ped.valid() ? "invalid ped" : g_env.capturePedOutfitRefs
+        ? g_env.capturePedOutfitRefs(ped, vmOf(L)->name, token) : "not available";
+    return pushOutfitRefs(L, token, why);
+}
+int h_set_ped_outfit_refs(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    if (!ped.valid()) return bodyResult(L, "invalid ped");
+    size_t n = 0;
+    const char* s = lua_type(L, 2) == LUA_TSTRING ? lua_tolstring(L, 2, &n) : nullptr;
+    if (!s || !n || n > 256) return bodyResult(L, "not a snapshot");
+    return bodyResult(L, g_env.wearPedOutfitRefs
+        ? g_env.wearPedOutfitRefs(ped, vmOf(L)->name, std::string(s, n)) : "not available");
+}
+int h_rebuild_ped_outfit(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    if (!ped.valid()) return bodyResult(L, "invalid ped");
+    return bodyResult(L, g_env.rebuildPedOutfit ? g_env.rebuildPedOutfit(ped, vmOf(L)->name) : "not available");
+}
+int h_ped_outfit_state(lua_State* L) {
+    const Entity ped = bodyPed(L);
+    lua_pushinteger(L, ped.valid() && g_env.pedOutfitState ? g_env.pedOutfitState(ped, vmOf(L)->name) : -1);
+    return 1;
+}
+
 // SetPedBodyShape(ped, { [id] = offset, ... }): an id is a uint32 or its hex text.
 int h_set_ped_body_shape(lua_State* L) {
     const Entity e = bodyPed(L);
@@ -4360,6 +4457,10 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
         {"rebuild_outfit", h_rebuild_outfit},
         {"replace_outfit_item", h_replace_outfit_item}, {"get_player_outfit_refs", h_get_player_outfit_refs},
         {"set_player_outfit_refs", h_set_player_outfit_refs}, {"player_outfit_refs_state", h_player_outfit_refs_state},
+        {"set_ped_outfit", h_set_ped_outfit}, {"set_ped_outfit_piece", h_set_ped_outfit_piece},
+        {"get_ped_outfit", h_get_ped_outfit}, {"get_ped_outfit_refs", h_get_ped_outfit_refs},
+        {"set_ped_outfit_refs", h_set_ped_outfit_refs}, {"rebuild_ped_outfit", h_rebuild_ped_outfit},
+        {"ped_outfit_state", h_ped_outfit_state},
         {"scan_player_bones", h_scan_bones}, {"preview_player_bones", h_preview_bones}, {"clear_player_bones", h_clear_bones},
         {"set_ped_body_shape", h_set_ped_body_shape}, {"get_ped_body_shape", h_get_ped_body_shape},
         {"get_ped_body_controls", h_get_ped_body_controls}, {"set_ped_body_scale", h_set_ped_body_scale},

@@ -20,13 +20,26 @@ int main() {
         Peds p;
         check(p.ask(1, "shop") && p.wanted(1), "a ped asked for is wanted");
         check(p.slotOf(100) < 0, "not one of ours before it is made");
+        check(p.ticketOf(0, "shop") == 0 && p.ticketOf(100, "shop") == 0, "no ticket by reference during creation");
         check(p.made(1, 100) && p.slotOf(100) >= 0, "made: ours");
         check(p.ask(2, "bank") && p.made(2, 200), "another resource's");
         check(p.slotOf(100) != p.slotOf(200), "each has a place of its own");
+        check(p.ticketOf(100, "shop") == 1 && p.ticketOf(100, "bank") == 0, "only the owner gets the ticket");
         auto gone = p.stop("shop");
         check(gone.size() == 1 && gone[0] == 100, "a resource that stops gives its own ped to delete");
         check(p.slotOf(100) < 0 && p.slotOf(200) >= 0, "the other resource's ped stays");
+        check(p.ticketOf(100, "shop") == 0 && p.ticketOf(200, "bank") == 2, "stopping clears only the owner's tickets");
         check(p.stop("shop").empty(), "nothing left to delete twice");
+    }
+    {
+        Peds p;
+        check(p.ask(7, "shop") && p.made(7, 100), "first ped made");
+        p.prune([](int) { return false; });
+        check(p.ticketOf(100, "shop") == 0, "a deleted ped has no ticket");
+        check(p.ask(8, "shop") && p.made(8, 100) && p.ticketOf(100, "shop") == 8,
+              "the same reference on a new ped has a new ticket");
+        check(p.ask(7, "bank") && p.made(7, 200) && p.ticketOf(200, "bank") == 7 && p.ticketOf(100, "bank") == 0,
+              "reusing a freed ticket does not transfer the old reference");
     }
     {
         Peds p;

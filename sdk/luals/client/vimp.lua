@@ -224,6 +224,26 @@ function GetPedBodyControls(ped) end
 ---@return table|nil #{ [id] = offset } on the ped now, or nil when nothing is held.
 function GetPedBodyShape(ped) end
 
+--- Reads what a local ped is wearing now.
+--- Same row format as GetPlayerOutfitNow(). Keep all rows, including body layers, for an exact restore. One live read per ped every 100 ms.
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@return table|nil #Array of { hash, variant, category } rows, or nil on failure.
+---@return string|nil #Reason for a failed read. Retry 'busy' later.
+function GetPedOutfit(ped) end
+
+--- Captures the base appearance of a local ped for SetPedOutfitRefs().
+--- Capture once on the new actor before any edits. This saves only the base look for the same model and game build. Keep the string unchanged and save the edited outfit separately with GetPedOutfit(). One capture per ped every 100 ms.
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@return string|nil #Opaque snapshot of the model's base look, or nil on failure.
+---@return string|nil #Reason for a failed read. Retry 'busy' later.
+function GetPedOutfitRefs(ped) end
+
+--- Returns the state of the latest accepted outfit change for a local ped.
+--- One change can run at a time on each ped. Read the resulting items with GetPedOutfit().
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@return integer #0 = idle, 1 = busy, 2 = done, -1 = failed or invalid ped.
+function GetPedOutfitState(ped) end
+
 --- Reads the two input ids of a 3D interaction prompt.
 --- Input ids belong to the game build. On 1.0.2.1: 109 is E, 155 is Q, 205 is F, 268 is R and 416 is G.
 ---@param action integer #Handle of a 3D interaction action.
@@ -677,6 +697,13 @@ function PlayerId() end
 ---@return boolean #False for any other key, or when no module of the game reads the keyboard through VI:MP's filter.
 function PressVimpGameKey(vk) end
 
+--- Reloads the ped's original base snapshot and reapplies the changes needed to restore its current outfit exactly.
+--- Capture the base with GetPedOutfitRefs(ped) before editing a new actor. Rebuild once per ped every 1000 ms at most. Check GetPedOutfitState(ped) for completion.
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@return boolean #True if the rebuild was accepted.
+---@return string|nil #Reason for refusal. Retry 'busy' later.
+function RebuildPedOutfit(ped) end
+
 --- VI:MP extension: builds what the local player wears again as a whole.
 --- For pieces put on one by one with SetPlayerOutfitPiece(): a hair colour on an NPC model shows only after the build. Once a second at most ('busy' before that, or while a piece is loading). Not defined in older clients.
 ---@return boolean #True once the game started the build.
@@ -921,6 +948,34 @@ function SetPedBodyScale(ped, scale) end
 ---@return boolean #True once held.
 ---@return string|nil #Why not, when ok is false: 'no ped', 'not ready' (try again), 'bad value', 'too many peds' or 'unsupported' (an unknown game build). Also 'bad control id', 'too many controls', 'none of the controls is on this ped'.
 function SetPedBodyShape(ped, controls) end
+
+--- Applies items over a local ped's base appearance or restores a complete saved outfit.
+--- Leaves player control and network state unchanged. Wait for GetPedOutfitState(ped) to finish before the next change. Check for this function on older clients.
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@param items table #Array of 1 to 64 nonzero uint32 item hashes, each an integer or a '0x...' string.
+---@param variants? table #Array of uint32 variants (integers or '0x...' strings) in the same order and of the same length as items. Omit for plain styles.
+---@param exact? boolean #Defaults to false to keep unrelated pieces. Pass true only for a complete GetPedOutfit() list including body layers. Extra pieces come off after verification.
+---@return boolean #True if the request was accepted.
+---@return string|nil #Reason for refusal. Retry 'busy' later.
+function SetPedOutfit(ped, items, variants, exact) end
+
+--- Puts on or removes a single piece of a local ped's outfit.
+--- Check GetPedOutfitState(ped) before making another change. Use RebuildPedOutfit(ped) after individual edits that affect other pieces.
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@param hash integer|string #Nonzero uint32 item hash as an integer or '0x...' string.
+---@param variant? integer|string #Uint32 item variant as an integer or '0x...' string. Defaults to 0.
+---@param remove? boolean #True to remove the item. Defaults to false.
+---@return boolean #True if the request was accepted.
+---@return string|nil #Reason for refusal. Retry 'busy' later.
+function SetPedOutfitPiece(ped, hash, variant, remove) end
+
+--- Restores a local ped's base appearance from a snapshot.
+--- This replaces the current look. Wait for GetPedOutfitState(ped) to return 2 before applying saved clothes with SetPedOutfit().
+---@param ped VimpEntityHandle #Local ped this resource created with CreatePed.
+---@param snapshot string #Unchanged snapshot from GetPedOutfitRefs() or GetPlayerOutfitRefs() for the same game build and model.
+---@return boolean #True if the request was accepted.
+---@return string|nil #Reason for refusal. Retry 'busy' later.
+function SetPedOutfitRefs(ped, snapshot) end
 
 --- Changes the key a 3D interaction prompt answers to.
 --- The ids the game had go back when the resource that set them last stops, unless the game changed them since.

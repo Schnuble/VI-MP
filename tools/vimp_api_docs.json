@@ -2531,6 +2531,124 @@
       "example": "local ok, err = SetPlayerOutfit({ '0x12345678', '0x9ABCDEF0' })"
     },
     {
+      "name": "SetPedOutfit",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."},
+        {"name": "items", "type": "table", "desc": "Array of 1 to 64 nonzero uint32 item hashes, each an integer or a '0x...' string."},
+        {"name": "variants", "type": "table", "optional": true, "desc": "Array of uint32 variants (integers or '0x...' strings) in the same order and of the same length as items. Omit for plain styles."},
+        {"name": "exact", "type": "boolean", "optional": true, "desc": "Defaults to false to keep unrelated pieces. Pass true only for a complete GetPedOutfit() list including body layers. Extra pieces come off after verification."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True if the request was accepted."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for refusal. Retry 'busy' later."}
+      ],
+      "summary": "Applies items over a local ped's base appearance or restores a complete saved outfit.",
+      "notes": "Leaves player control and network state unchanged. Wait for GetPedOutfitState(ped) to finish before the next change. Check for this function on older clients.",
+      "example": "-- Keep every row from GetPedOutfit(), including body layers.\nlocal items, variants = {}, {}\nfor i, row in ipairs(savedRows) do\n    items[i], variants[i] = row.hash, row.variant\nend\nlocal ok, reason = SetPedOutfit(ped, items, variants, true)"
+    },
+    {
+      "name": "SetPedOutfitPiece",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."},
+        {"name": "hash", "type": "integer|string", "desc": "Nonzero uint32 item hash as an integer or '0x...' string."},
+        {"name": "variant", "type": "integer|string", "optional": true, "desc": "Uint32 item variant as an integer or '0x...' string. Defaults to 0."},
+        {"name": "remove", "type": "boolean", "optional": true, "desc": "True to remove the item. Defaults to false."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True if the request was accepted."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for refusal. Retry 'busy' later."}
+      ],
+      "summary": "Puts on or removes a single piece of a local ped's outfit.",
+      "notes": "Check GetPedOutfitState(ped) before making another change. Use RebuildPedOutfit(ped) after individual edits that affect other pieces.",
+      "example": "local ok, reason = SetPedOutfitPiece(ped, item.hash, item.variant, true)"
+    },
+    {
+      "name": "GetPedOutfit",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."}
+      ],
+      "returns": [
+        {"name": "items", "type": "table|nil", "desc": "Array of { hash, variant, category } rows, or nil on failure."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for a failed read. Retry 'busy' later."}
+      ],
+      "summary": "Reads what a local ped is wearing now.",
+      "notes": "Same row format as GetPlayerOutfitNow(). Keep all rows, including body layers, for an exact restore. One live read per ped every 100 ms.",
+      "example": "local rows, reason = GetPedOutfit(ped)"
+    },
+    {
+      "name": "GetPedOutfitRefs",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."}
+      ],
+      "returns": [
+        {"name": "snapshot", "type": "string|nil", "desc": "Opaque snapshot of the model's base look, or nil on failure."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for a failed read. Retry 'busy' later."}
+      ],
+      "summary": "Captures the base appearance of a local ped for SetPedOutfitRefs().",
+      "notes": "Capture once on the new actor before any edits. This saves only the base look for the same model and game build. Keep the string unchanged and save the edited outfit separately with GetPedOutfit(). One capture per ped every 100 ms.",
+      "example": "local snapshot, reason = GetPedOutfitRefs(ped)"
+    },
+    {
+      "name": "SetPedOutfitRefs",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."},
+        {"name": "snapshot", "type": "string", "desc": "Unchanged snapshot from GetPedOutfitRefs() or GetPlayerOutfitRefs() for the same game build and model."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True if the request was accepted."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for refusal. Retry 'busy' later."}
+      ],
+      "summary": "Restores a local ped's base appearance from a snapshot.",
+      "notes": "This replaces the current look. Wait for GetPedOutfitState(ped) to return 2 before applying saved clothes with SetPedOutfit().",
+      "example": "local ok, reason = SetPedOutfitRefs(ped, snapshot)"
+    },
+    {
+      "name": "RebuildPedOutfit",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True if the rebuild was accepted."},
+        {"name": "reason", "type": "string|nil", "desc": "Reason for refusal. Retry 'busy' later."}
+      ],
+      "summary": "Reloads the ped's original base snapshot and reapplies the changes needed to restore its current outfit exactly.",
+      "notes": "Capture the base with GetPedOutfitRefs(ped) before editing a new actor. Rebuild once per ped every 1000 ms at most. Check GetPedOutfitState(ped) for completion.",
+      "example": "local ok, reason = RebuildPedOutfit(ped)"
+    },
+    {
+      "name": "GetPedOutfitState",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "ped", "type": "entity", "desc": "Local ped this resource created with CreatePed."}
+      ],
+      "returns": [
+        {"name": "state", "type": "integer", "desc": "0 = idle, 1 = busy, 2 = done, -1 = failed or invalid ped."}
+      ],
+      "summary": "Returns the state of the latest accepted outfit change for a local ped.",
+      "notes": "One change can run at a time on each ped. Read the resulting items with GetPedOutfit().",
+      "example": "local state = GetPedOutfitState(ped)"
+    },
+    {
       "name": "SetPedBodyShape",
       "category": "Game Helpers",
       "side": "client",

@@ -520,6 +520,13 @@ Movement reporting is always on. `vimp_move_max_speed` tunes its threshold; it d
 
 Clients get `SetPlayerOutfit(items)` and `GetPlayerOutfit()` for the player's own clothes ([NUI.md](NUI.md)).
 
+For a local character preview, the resource that called `CreatePed` can use `SetPedOutfit` and
+`SetPedOutfitPiece` on its own actors. The player keeps control and the outfit stays on this client.
+Capture the base with `GetPedOutfitRefs` before editing. By default, `SetPedOutfit` keeps unrelated pieces.
+Pass `true` as the fourth argument only with a complete `GetPedOutfit` capture including body layers.
+Check `if SetPedOutfit then` for older clients. A successful request can still be loading.
+See [Local ped outfits](CLIENT-API.md#local-ped-outfits) for snapshots, item variants and completion checks.
+
 For shared NPCs, client Lua can call `GetSharedNpcs()` to associate local handles with network IDs.
 Only the owning client can read or remove pieces. Check for the functions before using them on older clients.
 

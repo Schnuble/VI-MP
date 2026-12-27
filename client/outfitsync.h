@@ -363,7 +363,7 @@ bool wearsRefs(Ped p, outfit::List& out, outfit::Refs& refs) {
     return ok;
 }
 
-// Read only the local player's references, without queuing outfit sync or mutating the ped.
+// Read the references of a local ped, without queuing outfit sync or mutating the ped.
 bool captureRefs(Ped p, outfit::Refs& refs) {
     uint32_t h = 0;
     if (!nCreate(h)) return false;
@@ -757,27 +757,31 @@ bool dressingLocal();     // SetPlayerOutfit's dressing, below
 void retireLocalDress();
 void endLocalDress();
 
-const char* wearLocalRefs(Ped me, const outfit::Refs& refs) {
+const char* requestRefs(Ped me, const outfit::Refs& refs, LocalRefs& dest) {
     if (!on() || !me.valid() || !hasClothes(me) || !vimp::gamehost::has_native({kIsLoaded}) || !vimp::gamehost::has_native({kApply}) || !refStreamOk()) return "not available";
     if (refs.empty() || !refs.refs[0].plausible()) return "no outfit refs";
-    if (g_localRefs.state == 1 || g_localPiece.active || dressingLocal()) return "busy";
     LocalRefs job;
     job.owner = me;
     job.ref = refs.refs[0];
     job.started = GetTickCount64();
     if (!streamRef(job.ref, job.req)) return "load failed";
     job.state = 1;
-    retireLocalDress();
-    g_localRefs = job;
+    dest = job;
     return nullptr;
 }
 
-void stepLocalRefs(Ped me, uint64_t now) {
-    auto& job = g_localRefs;
+const char* wearLocalRefs(Ped me, const outfit::Refs& refs) {
+    if (g_localRefs.state == 1 || g_localPiece.active || dressingLocal()) return "busy";
+    if (auto why = requestRefs(me, refs, g_localRefs)) return why;
+    retireLocalDress();
+    return nullptr;
+}
+
+void stepLocalRefs(Ped me, uint64_t now, LocalRefs& job = g_localRefs, const char* who = "our own") {
     if (job.state != 1) return;
     const auto end = [&](bool ok, const char* what) {
         job.state = ok ? 2 : -1;
-        logf("outfit: our own asset %08X.%08X.%08X: %s (%llu ms)", job.ref.w[0], job.ref.w[1], job.ref.w[2], what,
+        logf("outfit: %s asset %08X.%08X.%08X: %s (%llu ms)", who, job.ref.w[0], job.ref.w[1], job.ref.w[2], what,
              (unsigned long long)outfit::since(job.started, now));
     };
     if (!me.valid() || me.a != job.owner.a || me.b != job.owner.b || !hasClothes(me)) return end(false, "the body is another one now");
@@ -788,7 +792,11 @@ void stepLocalRefs(Ped me, uint64_t now) {
     if (outfit::refsExpired(job.started, now)) end(false, "did not load");
 }
 
+void resetScriptOutfits();
+void stepScriptOutfits(uint64_t now);
+
 void reset() {
+    resetScriptOutfits();
     g_localPiece = {};
     g_localRefs = {};
     endLocalDress();
@@ -1203,6 +1211,7 @@ void step(Ped me, uint64_t now) {
     stepLocalRefs(me, now);
     stepLocalDress(me, now);
     stepLoose(g_localLoose, me, "us", now);
+    stepScriptOutfits(now);
     if (!on()) return;
     if (me.valid()) readMine(me, now);
     // Copies that are gone, or whose ped is another now.

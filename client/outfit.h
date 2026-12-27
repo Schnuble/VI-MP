@@ -360,6 +360,51 @@ inline int missing(const List& want, const List& worn) {
     return n;
 }
 
+// The one-piece and pool paths use different plain variants. Preserve the order of the
+// requested changes and leave the model's existing layers (including slotless ones) alone.
+inline List difference(const List& want, const List& worn) {
+    List diff;
+    for (const auto& item : want) {
+        bool found = false;
+        for (const auto& other : worn)
+            if (item.hash == other.hash && poolVariant(item.variant) == poolVariant(other.variant)) {
+                found = true;
+                break;
+            }
+        if (!found) diff.push_back(item);
+    }
+    return diff;
+}
+
+// A successful native can mean "queued". Do not let another edit race it, or report a
+// partially applied list as complete.
+struct AppliedCheck {
+    List wanted;
+    uint32_t removed = 0;
+    bool exact = false;
+    uint64_t due = 0, deadline = 0;
+
+    void start(uint64_t now, uint64_t settle = 100) {
+        due = now + settle;
+        deadline = due + 1500;
+    }
+
+    // Called with a fresh capture when due. A failed read is retried just like a missing piece.
+    int observed(uint64_t now, const List* worn) {
+        bool matches = worn != nullptr;
+        if (worn) {
+            if (removed)
+                for (const auto& it : *worn)
+                    if (it.hash == removed) matches = false;
+            if (!difference(wanted, *worn).empty()) matches = false;
+        }
+        if (matches && (!exact || difference(*worn, wanted).empty())) return 2;
+        if (now >= deadline) return -1;
+        due = now + 150;
+        return 1;
+    }
+};
+
 // What an applied outfit left off and goes on one piece at a time after it. The outfit commands take only items that
 // have a slot, and the barber's beards and the makeup have none; and the game refuses some heads and eyes of people's
 // models in a list, though the ped they come from wears them. `cat` is each item's slot here, looked up by the caller.
