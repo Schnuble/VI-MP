@@ -2331,6 +2331,41 @@
       "example": "local street = GetStreetNameAtCoord(coords, Citizen.PointerValueInt(), Citizen.PointerValueInt())\nprint(GetStreetNameFromHashKey(street))"
     },
     {
+      "name": "StartGpsRouteToCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "slot", "type": "integer", "desc": "Use 2, or 1 when free. Slot 0 belongs to the player."},
+        {"name": "x", "type": "number", "desc": "World X coordinate."},
+        {"name": "y", "type": "number", "desc": "World Y coordinate."},
+        {"name": "z", "type": "number", "desc": "World Z coordinate."},
+        {"name": "colorHash", "type": "integer", "optional": true, "desc": "Nonzero 32-bit HUD colour hash. Defaults to pink (0x0490DEB3)."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True when the route request was sent. Path calculation is asynchronous."},
+        {"name": "reason", "type": "string|nil", "desc": "Why the request failed, e.g. busy or unsupported."}
+      ],
+      "summary": "Requests a GPS route to a position without setting a player waypoint or creating a blip.",
+      "notes": "Experimental on game build 1794606036. Call again from the same resource to change the destination. The route stops when the resource stops.",
+      "example": "local ok, reason = StartGpsRouteToCoord(2, -2271.447, 903.025, 7.718, 0x96085F9C)"
+    },
+    {
+      "name": "StopGpsRouteToCoord",
+      "category": "Game Helpers",
+      "side": "client",
+      "origin": "vimp",
+      "params": [
+        {"name": "slot", "type": "integer", "desc": "The slot used with StartGpsRouteToCoord (1 or 2)."}
+      ],
+      "returns": [
+        {"name": "ok", "type": "boolean", "desc": "True when the stop request was sent."},
+        {"name": "reason", "type": "string|nil", "desc": "Why the request failed, e.g. not_owned."}
+      ],
+      "summary": "Stops a coordinate route started by this resource and releases the slot.",
+      "example": "local ok, reason = StopGpsRouteToCoord(2)"
+    },
+    {
       "name": "SetPlayerActionLabelText",
       "category": "Game Helpers",
       "side": "client",

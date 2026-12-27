@@ -1067,6 +1067,17 @@ function SetVimpPhonePose(state) end
 --- With `loadscreen_manual_shutdown 'yes'` only this closes it (or VI:MP, three minutes after the player is in). ShutdownLoadingScreen() is the game's own native and does not touch the page.
 function ShutdownLoadingScreenNui() end
 
+--- Requests a GPS route to a position without setting a player waypoint or creating a blip.
+--- Experimental on game build 1794606036. Call again from the same resource to change the destination. The route stops when the resource stops.
+---@param slot integer #Use 2, or 1 when free. Slot 0 belongs to the player.
+---@param x number #World X coordinate.
+---@param y number #World Y coordinate.
+---@param z number #World Z coordinate.
+---@param colorHash? integer #Nonzero 32-bit HUD colour hash. Defaults to pink (0x0490DEB3).
+---@return boolean #True when the route request was sent. Path calculation is asynchronous.
+---@return string|nil #Why the request failed, e.g. busy or unsupported.
+function StartGpsRouteToCoord(slot, x, y, z, colorHash) end
+
 --- Starts a looped particle effect at a place, for everyone near.
 --- Name the asset with UseParticleFxAsset before each start. It goes on until StopParticleFxLooped or RemoveParticleFx, or until the resource stops. The players near this one see it too, at most 8 at once.
 ---@param effect string|integer #The effect's name in the asset, or its hash.
@@ -1282,6 +1293,12 @@ function StartParticleFxNonLoopedOnEntity(effect, entity, offX, offY, offZ, rotX
 ---@return boolean #True once the game was asked for it.
 ---@return string|nil #Why it did not start.
 function StartParticleFxNonLoopedOnEntityBone(effect, entity, offX, offY, offZ, rotX, rotY, rotZ, boneIndex, scale, flipX, flipY, flipZ) end
+
+--- Stops a coordinate route started by this resource and releases the slot.
+---@param slot integer #The slot used with StartGpsRouteToCoord (1 or 2).
+---@return boolean #True when the stop request was sent.
+---@return string|nil #Why the request failed, e.g. not_owned.
+function StopGpsRouteToCoord(slot) end
 
 --- Streams a large client-to-server event in rate-limited chunks.
 --- Prevents big client uploads from spiking latency or tripping burst limits.

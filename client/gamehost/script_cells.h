@@ -16,6 +16,7 @@ public:
     ScriptCells& operator=(const ScriptCells&) = delete;
     void push(std::uint64_t cell);
     const std::uint64_t* finish();
+    bool faulted() const;  // Check immediately after finish, before the next call.
 
     void push_float(float value) {
         static_assert(sizeof(float) == sizeof(std::uint32_t));

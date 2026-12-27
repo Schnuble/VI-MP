@@ -23,7 +23,7 @@ ADAPTERS = {
     "gamehost/spawn.cpp": "spawnPed spawnObject spawnVehicle",
     "gamehost/runtime.cpp": "gameBuild",
 }
-ADAPTERS["gamehost/script_cells.cpp"] = "beginNative pushCell runNative"
+ADAPTERS["gamehost/script_cells.cpp"] = "beginNative pushCell runNative nativeLastFault"
 OWNERS = {s: {p for p, group in ADAPTERS.items() if s in group.split()}
           for services in ADAPTERS.values() for s in services.split()}
 OWNERS.update(dict.fromkeys(("hostLog", "showNotification", "gameBase"), ()))

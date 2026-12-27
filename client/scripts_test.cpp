@@ -40,6 +40,9 @@ namespace {
 uint64_t g_nativeId = 0;
 uint64_t g_cells[16];
 int g_nativeCalls = 0;
+bool g_testingGps = false;
+int g_pointStarts = 0, g_pointStops = 0;
+uint32_t g_pointColor = 0;
 uint64_t g_pushed[16];
 int g_pushedN = 0;
 int g_blipsAdded = 0, g_blipsRemoved = 0;
@@ -54,6 +57,7 @@ uint64_t g_goneEntity = 0;            // DOES_ENTITY_EXIST says no to this one (
 std::vector<uint64_t> g_modelArgs;    // IS_MODEL_A_VEHICLE sees one hash cell per call
 }  // namespace
 
+int vimp::host::nativeLastFault() { return 0; }
 void vimp::host::beginNative(uint64_t id) {
     g_nativeId = id;
     g_pushedN = 0;
@@ -64,7 +68,29 @@ void vimp::host::pushCell(uint64_t v) {
 }
 uint64_t* vimp::host::runNative() {
     memset(g_cells, 0, sizeof g_cells);
-    if (g_nativeId == 0x6471F11FF69D8A77ull) {  // PLAYER_PED_ID
+    if (g_testingGps && g_nativeId == 0x899A7A8AEDA43CE7ull) {
+        auto* p = *reinterpret_cast<unsigned char**>(g_pushed[0]);
+        uint32_t color = 0x333FC632u;
+        memcpy(p + 0x1C, &color, 4);
+    } else if (g_testingGps && g_nativeId == 0x4099BB3CF947ADCEull) {
+        auto* p = *reinterpret_cast<unsigned char**>(g_pushed[0]);
+        unsigned char* target = nullptr;
+        memcpy(&target, p + 0x30, sizeof target);
+        const uint64_t* type = nullptr;
+        memcpy(&type, target, sizeof type);
+        float coords[4];
+        memcpy(coords, target + 8, sizeof coords);
+        uint32_t color;
+        memcpy(&color, p + 0x1C, 4);
+        g_pointColor = color;
+        if (p[8] == 2 && type[2] == 0x97EAD593B2EF6F44ull &&
+            reinterpret_cast<uintptr_t>(target + 8) % 16 == 0 && coords[0] == -20 && coords[1] == 42 &&
+            coords[2] == 5 && coords[3] == 0) ++g_pointStarts;
+    } else if (g_testingGps && g_nativeId == 0xFD65655FBAC675BEull && g_pushed[0] == 2) {
+        ++g_pointStops;
+    } else if (g_testingGps && g_nativeId == 0x985F76BAEAD4B959ull) {
+        g_cells[0] = g_pushed[0] == 1;  // A mission is calculating its own route.
+    } else if (g_nativeId == 0x6471F11FF69D8A77ull) {  // PLAYER_PED_ID
         g_cells[0] = 0x1111;
         g_cells[1] = 0x2222;
     } else if (g_nativeId == 0xA5AE6BE6FB06821Bull) {  // _UI_PROMPT_REGISTER_BEGIN: a prompt id
@@ -653,6 +679,7 @@ int sessionTest() {
     startTestResource("session_no_provider", R"lua(
         assert(GetCurrentServerEndpoint() == nil)
         assert(GetGameBuildNumber() == 0)
+        assert(not StartGpsRouteToCoord(2, 1, 2, 3))
     )lua");
     scripts::reset();
 
@@ -660,6 +687,35 @@ int sessionTest() {
     env.serverEndpoint = []() { return peer; };
     env.gameBuild = []() -> uint32_t { return 1794606036u; };
     scripts::init(env, ".");
+    g_testingGps = true;
+    startTestResource("route_owner", R"lua(
+        assert(not StartGpsRouteToCoord(0, 1, 2, 3))
+        assert(not StartGpsRouteToCoord(3, 1, 2, 3))
+        assert(not StartGpsRouteToCoord(2, 0/0, 2, 3))
+        for _, color in ipairs({0, 0x100000000, -2147483649, 1.5, 'yellow'}) do
+            local ok, err = StartGpsRouteToCoord(2, 1, 2, 3, color)
+            assert(not ok and err == 'invalid_color')
+        end
+        local ok, err = StartGpsRouteToCoord(1, -20, 42, 5)
+        assert(not ok and err == 'busy')
+        assert(StartGpsRouteToCoord(2, -20, 42, 5))
+        assert(StartGpsRouteToCoord(2, -20, 42, 5, 0x96085F9C))
+    )lua");
+    if (g_pointStarts != 2 || g_pointColor != 0x96085F9Cu) ++g_errors;
+    startTestResource("route_other", R"lua(
+        assert(not StartGpsRouteToCoord(2, 1, 2, 3))
+        assert(not StopGpsRouteToCoord(2))
+    )lua");
+    startTestResource("route_owner", R"lua(
+        assert(not StopGpsRouteToCoord(2))
+        onClose = setmetatable({}, { __gc = function() StartGpsRouteToCoord(2, -20, 42, 5) end })
+    )lua");
+    if (g_pointStops != 1) ++g_errors;
+    startTestResource("route_owner", "assert(not StopGpsRouteToCoord(2))");
+    if (g_pointStarts != 3 || g_pointStops != 2 || g_pointColor != 0x0490DEB3u) ++g_errors;
+    startTestResource("route_other", "assert(StartGpsRouteToCoord(2, -20, 42, 5)) assert(StopGpsRouteToCoord(2))");
+    if (g_pointStarts != 4 || g_pointStops != 3) ++g_errors;
+    g_testingGps = false;
     startTestResource("session_test", R"lua(
         assert(GetCurrentServerEndpoint() == nil)
         assert(GetGameBuildNumber() == 1794606036)

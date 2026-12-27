@@ -569,6 +569,35 @@ end
   `bad value`, `bad control id`, `too many controls`, `too many peds` (128 held at once), `unsupported` (not the game
   build VI:MP knows: nothing is read or written).
 
+### Scripted GPS routes (client Lua, experimental)
+
+On game build `1794606036`, a resource can show a route alongside the player's
+personal waypoint. The route has no blip. Check for the function on older clients.
+
+```lua
+if StartGpsRouteToCoord then
+    local ok, reason = StartGpsRouteToCoord(2, -2271.447, 903.025, 7.718, 0x96085F9C)
+    if not ok then print(reason) end
+end
+```
+
+- `StartGpsRouteToCoord(slot, x, y, z[, colorHash])` requests a path. Call it again
+  on the same slot to change the destination. Use slot 2. Missions also use slot 1,
+  which is available when free. Slot 0 belongs to the player and is rejected.
+- Coordinates must be finite and within 100000 units of zero per axis. The optional
+  colour is a nonzero 32-bit HUD hash. The default is pink (`0x0490DEB3`). The
+  example uses yellow (`0x96085F9C`).
+- A successful request returns `true`. Path calculation can take several frames.
+  Check `N_0xa62271c0366ecba9(2)` later for slot 2. `GetGpsBlipRouteFound()` reads slot 1.
+- `StopGpsRouteToCoord(2)` releases slot 2. Only the resource that started a route
+  can stop it through this API. Its routes stop on unload. The game and raw native
+  calls can still replace a slot independently.
+- Both functions return `false, reason` on failure. Reasons include `busy`,
+  `unsupported`, `invalid_slot`, `invalid_coords`, `invalid_color` and `not_owned`.
+
+The client builds the typed point target described in
+[VISE's GPS notes](https://github.com/letilav0/VISE/blob/main/docs/gps-route.md).
+
 ### Map blips (client Lua)
 
 Start with a handle from `BlipAddForCoords`, `BlipAddForEntity` or `BlipAddForStyle` in this

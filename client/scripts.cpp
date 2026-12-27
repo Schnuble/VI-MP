@@ -72,6 +72,7 @@ extern "C" {
 
 #include "host/types.h"  // Ped, Vehicle, Vector3
 #include "gamehost/script_cells.h"
+#include "gps_point.h"
 #include "gamehost/active_input.h"
 #include "prelude_lua.h"  // kPreludeLua: server/src/prelude.lua, made by CMake
 #include "prelude_compat_lua.h"  // kPreludeCompatLua: server/src/prelude_compat.lua
@@ -2383,6 +2384,40 @@ int l_blip_scale(lua_State* L) {
     return blipResult(L, nullptr);
 }
 
+// Slots 1 and 2 are shared across resources. Slot 0 belongs to the player.
+static Vm* gpsOwners[3]{};
+static bool releaseGps(Vm* vm, unsigned slot) {
+    if (gpsOwners[slot] != vm) return false;
+    if (!gps_point::invoke(gps_point::stopId, slot)) return false;
+    gpsOwners[slot] = nullptr;
+    return true;
+}
+static int l_gps_point(lua_State* L) {
+    const auto index = lua_tointeger(L, 1);
+    if (!lua_isinteger(L, 1) || index < 1 || index > 2) return blipResult(L, "invalid_slot");
+    if (!g_env.gameBuild || !gps_point::supported(g_env.gameBuild())) return blipResult(L, "unsupported");
+    const auto slot = static_cast<unsigned>(index);
+    Vm* vm = vmOf(L);
+    if (lua_toboolean(L, lua_upvalueindex(2))) {
+        if (gpsOwners[slot] != vm) return blipResult(L, "not_owned");
+        return blipResult(L, releaseGps(vm, slot) ? nullptr : "stop_failed");
+    }
+    float xyz[3];
+    for (int i = 0; i < 3; ++i) {
+        const double n = lua_tonumber(L, i + 2);
+        if (lua_type(L, i + 2) != LUA_TNUMBER || !std::isfinite(n) || std::abs(n) > 100000)
+            return blipResult(L, "invalid_coords");
+        xyz[i] = static_cast<float>(n);
+    }
+    if (!lua_isnoneornil(L, 5) && !lua_isinteger(L, 5)) return blipResult(L, "invalid_color");
+    const auto color = lua_isnoneornil(L, 5) ? 0x0490DEB3LL : lua_tointeger(L, 5);
+    if (color < INT32_MIN || color > 0xFFFFFFFFLL || !color) return blipResult(L, "invalid_color");
+    if (gpsOwners[slot] ? gpsOwners[slot] != vm : gps_point::busy(slot)) return blipResult(L, "busy");
+    const char* error = gps_point::start(slot, xyz[0], xyz[1], xyz[2], static_cast<uint32_t>(color));
+    if (!error) gpsOwners[slot] = vm;
+    return blipResult(L, error);
+}
+
 // SetBlipCustomName(handle, text) takes literal UTF-8. Never pass a Lua string as a game script object.
 int l_blip_custom_name(lua_State* L) {
     Vm* vm = vmOf(L);
@@ -4423,6 +4458,12 @@ bool startResource(const std::string& name, const std::vector<std::string>& scri
     lua_pushlightuserdata(L, raw);
     lua_pushcclosure(L, l_blip_custom_name, 1);
     lua_setglobal(L, "SetBlipCustomName");
+    for (int stop = 0; stop < 2; ++stop) {
+        lua_pushlightuserdata(L, raw);
+        lua_pushboolean(L, stop);
+        lua_pushcclosure(L, l_gps_point, 2);
+        lua_setglobal(L, stop ? "StopGpsRouteToCoord" : "StartGpsRouteToCoord");
+    }
     lua_pushcfunction(L, l_action_label_text);
     lua_setglobal(L, "SetPlayerActionLabelText");
     lua_pushcfunction(L, l_insert_list_menu_item_text);
@@ -4645,6 +4686,13 @@ void stopResource(const std::string& nameIn) {
         g_pageTextureSlots = 0;
     }
     lua_close((*it)->L);
+    // Lua finalizers can still start a route during lua_close.
+    for (unsigned slot : {1u, 2u}) {
+        if (gpsOwners[slot] == it->get() && !releaseGps(it->get(), slot)) {
+            gpsOwners[slot] = nullptr;
+            logLine("scripts: failed to stop GPS route for " + name);
+        }
+    }
     if ((*it)->presence.revision) g_presenceDirty = true;
     g_vms.erase(it);
     flushPresence();
