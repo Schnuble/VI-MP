@@ -63,7 +63,7 @@ use vimp_proto::{blob, latent, seal, session, sha256};
 use vimp_proto::{
     newer16, read_info_request, read_shot, read_vehicle, Item, Moved, Msg, Pose, RelRecv, RelSend, ServerInfo, DEFAULT_RANGE,
     DEFAULT_TICK_HZ, ENTITY_PED, ENTITY_PLAYER, ENTITY_VEHICLE, EVENT_SHOOT, MAX_RANGE, MAX_TICK_HZ, MIN_RANGE, MIN_TICK_HZ, NODE_IDENTITY,
-    NODE_HEALTH, NODE_PLATE, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
+    NODE_CONTROLS, NODE_HEALTH, NODE_PLATE, NODE_VEHICLE, NODE_WEAPON, RANGE_HYSTERESIS, VA_MUTED, VERSION, VF_PROXIMITY,
 };
 
 pub const TICK_HZ: u16 = DEFAULT_TICK_HZ;
@@ -980,6 +980,14 @@ struct Entity {
 }
 
 impl Entity {
+    // Current observers clear on SEAT / OWNER. Late observers must not replay
+    // the previous pilot's inputs. Keep the driver's version and base controls.
+    fn forget_plane_controls(&mut self) {
+        if let Some((_, data)) = self.nodes.get_mut(&NODE_CONTROLS) {
+            data.truncate(5);
+        }
+    }
+
     fn new(generation: u64, owner: u16, kind: u8, nodes: BTreeMap<u8, (u16, Vec<u8>)>) -> Entity {
         Entity {
             generation,
@@ -3111,6 +3119,16 @@ impl Core {
                 if !self.flood.node(id, net, node, self.now) {
                     return;
                 }
+                if node == NODE_CONTROLS {
+                    if e.kind != ENTITY_VEHICLE || vimp_proto::read_controls(&data).is_none() {
+                        return;
+                    }
+                    // Keep early throttle reports. A seat reservation is not a pilot
+                    // until the owner's VEHICLE node confirms it.
+                    if data.len() > 5 && !e.seats.get(&-1).is_some_and(|&(pilot, _, said)| pilot == id && said) {
+                        data.truncate(5);
+                    }
+                }
                 if node == NODE_PLATE {
                     self.on_plate(id, net, version, data);
                     return;
@@ -4733,8 +4751,15 @@ impl Core {
         e.kept_since = (to == 0).then_some(now);
         let epoch = e.epoch;
         let bucket = e.bucket;
+        e.forget_plane_controls();
         if let Some(p) = self.players.get_mut(&to) {
-            p.sees.remove(&net);
+            // A new owner that never saw the vehicle needs the last version
+            // before OWNER, or the server will drop its first steering updates.
+            if !p.sees.remove(&net) {
+                if let Some((version, data)) = e.nodes.get(&NODE_CONTROLS) {
+                    p.tx.push(Item::Node { net, node: NODE_CONTROLS, version: *version, data: data.clone() });
+                }
+            }
             p.queue_vehicle_snapshots(net, e);
         }
         let line = format!("vehicle {net}: {} -> {} (epoch {epoch}: {})", self.who(from), self.who(to), owner_reason(reason));
@@ -4773,7 +4798,10 @@ impl Core {
     /// Who sits in a seat now (0: free), to every player that takes vehicles and sees the vehicle or owns it,
     /// and to the one in the seat.
     fn seat_news(&mut self, net: u16, seat: i8, player: u16) {
-        let Some(e) = self.entities.get(&net) else { return };
+        let Some(e) = self.entities.get_mut(&net) else { return };
+        if seat == -1 && player == 0 {
+            e.forget_plane_controls();
+        }
         let (owner, bucket) = (e.owner, e.bucket);
         let body = blob::seat(net, seat, player, blob::SEAT_OK);
         let tell: Vec<u16> = self
@@ -5704,6 +5732,30 @@ mod tests {
         core.on_datagram(addr(n), &Msg::Hello { version: VERSION, name: format!("P{n}") }.encode(), now);
         core.on_datagram(addr(n), &blob(1, blob::KIND_HELLO_COMBAT, vec![]), now);
         core.by_addr[&addr(n)]
+    }
+
+    #[test]
+    fn plane_controls_require_an_owned_vehicle_and_a_valid_new_version() {
+        let mut core = Core::new(Config::default());
+        let owner = join(&mut core, 1, 0);
+        let other = join(&mut core, 2, 0);
+        core.on_item(owner, Item::Claim { local: 1, kind: ENTITY_VEHICLE });
+        let jet = *core.entities.iter().find(|(_, e)| e.kind == ENTITY_VEHICLE).unwrap().0;
+        let node = |net, version, data| Item::Node { net, node: NODE_CONTROLS, version, data };
+        let controls = vimp_proto::plane_controls([0.0, 1.0, 0.0, 0.0], 1.0, 0.0, 0.0, 0.0);
+        core.on_item(owner, node(owner, 1, controls.clone()));
+        assert!(!core.entities[&owner].nodes.contains_key(&NODE_CONTROLS));
+        core.on_item(owner, node(jet, 65534, controls.clone()));
+        assert_eq!(core.entities[&jet].nodes[&NODE_CONTROLS].1, controls[..5], "throttle before seat");
+        core.on_vehicle_node(owner, &mut vimp_proto::vehicle(jet, -1));
+        core.on_item(owner, node(jet, 65535, controls.clone()));
+        core.on_item(other, node(jet, 0, vec![0; 9]));
+        core.on_item(owner, node(jet, 0, vec![0; 8]));
+        core.on_item(owner, node(jet, 0, vec![255; 9]));
+        core.on_item(owner, node(jet, 65534, vec![0; 4]));
+        assert_eq!(core.entities[&jet].nodes[&NODE_CONTROLS], (65535, controls));
+        core.on_item(owner, node(jet, 0, vec![0; 4]));
+        assert_eq!(core.entities[&jet].nodes[&NODE_CONTROLS], (0, vec![0; 4]));
     }
 
     /// A hit that says it was thrown at a life that is over does nothing; one at this life, or that does not say, does.

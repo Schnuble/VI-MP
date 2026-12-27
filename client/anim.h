@@ -7,6 +7,7 @@
 //   - seats    : the first free seat of a vehicle (jack guard).
 //   - wire     : the bytes of the new node and event kinds.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -925,8 +926,9 @@ inline int firstFreeSeat(const std::vector<bool>& occupied, int except = -2) {
 // reaches that pose and not up to the whole playback delay before (an older client reads the first 5 bytes and sends 5).
 constexpr uint8_t NODE_MOTION = 6;
 // NODE_CONTROLS (7), on a vehicle: i8 steering (-127 left .. 127 right as the game reads it), u8 throttle, u8 brake,
-// u8 handbrake (0..255); then, after 0.3.9 and only while backing up, u8 how hard (0..255): the game says it as a throttle
-// under 0. A receiver that does not know it reads the first 4 bytes: no throttle, as before.
+// u8 handbrake (0..255), then a reverse throttle byte when backing up. A plane always includes that fifth byte
+// (zero when not reversing), then roll, pitch and yaw (0..254, neutral 127) and airbrake (0..255). Older readers
+// stop after the fourth or fifth byte.
 constexpr uint8_t NODE_CONTROLS = 7;
 // EVENT_MELEE (5): u8 phase (1 starts or changes target, 0 ends), u16 target's net id (0: no one, the air), u64
 // weapon, f32 x y z where we are; then, only when we start a move, u32 its melee action hash (an older reader reads
@@ -1010,34 +1012,86 @@ inline bool motionDue(Q& queue, uint32_t drawnAt, uint64_t now, MotionNode& show
     return changed;
 }
 
+struct Surfaces {
+    float roll = 0, pitch = 0, yaw = 0, airbrake = 0;
+};
 struct Controls {
     float steer = 0, throttle = 0, brake = 0, handbrake = 0;  // -1..1, -1..1 (under 0: backing up), 0..1, 0..1
+    Surfaces surfaces{};
+    bool plane = false;
+};
+// K5: ease the 10 Hz samples between frames. A store retains the last write,
+// so the first frame without a pilot or fresh plane controls must write zero.
+struct SurfaceMotion {
+    Surfaces shown{};
+    uint64_t previous = 0;
+    bool step(const Controls& controls, bool pilot, uint64_t at, uint64_t now) {
+        if (!pilot || !controls.plane || !at || now - at > 2000) {
+            const bool clear = previous != 0;
+            *this = {};
+            return clear;
+        }
+        const float amount = previous ? 1.f - std::exp(-static_cast<float>(now - previous) / 45.f) : 1.f;
+        previous = now;
+        auto ease = [amount](float& a, float b) {
+            a += (b - a) * amount;
+            if (std::abs(a - b) < 0.001f) a = b;
+        };
+        ease(shown.roll, controls.surfaces.roll);
+        ease(shown.pitch, controls.surfaces.pitch);
+        ease(shown.yaw, controls.surfaces.yaw);
+        ease(shown.airbrake, controls.surfaces.airbrake);
+        return true;
+    }
 };
 // The throttle against the brake with the handbrake off, as the game wants them for a burnout.
 inline bool burnoutPedals(const Controls& c) { return c.throttle > 0.3f && c.brake > 0.3f && c.handbrake <= 0; }
-inline uint8_t unit8(float v) { return static_cast<uint8_t>(std::lround((v < 0 ? 0 : v > 1 ? 1 : v) * 255.f)); }
+inline uint8_t unit8(float v) {
+    return std::isfinite(v) ? static_cast<uint8_t>(std::lround(std::max(0.f, std::min(v, 1.f)) * 255.f)) : 0;
+}
+inline int8_t axis8(float v) {
+    return std::isfinite(v) ? static_cast<int8_t>(std::lround(std::max(-1.f, std::min(v, 1.f)) * 127.f)) : 0;
+}
 inline std::vector<uint8_t> controlsData(const Controls& c) {
-    float s = c.steer < -1 ? -1 : c.steer > 1 ? 1 : c.steer;
-    std::vector<uint8_t> d{static_cast<uint8_t>(static_cast<int8_t>(std::lround(s * 127.f))), unit8(c.throttle), unit8(c.brake),
-                           unit8(c.handbrake)};
-    if (const uint8_t back = unit8(-c.throttle)) d.push_back(back);
+    const uint8_t back = unit8(-c.throttle);
+    std::vector<uint8_t> d(c.plane ? 9 : back ? 5 : 4);
+    d[0] = static_cast<uint8_t>(axis8(c.steer));
+    d[1] = unit8(c.throttle);
+    d[2] = unit8(c.brake);
+    d[3] = unit8(c.handbrake);
+    if (d.size() >= 5) d[4] = back;
+    if (c.plane) {
+        d[5] = static_cast<uint8_t>(127 + axis8(c.surfaces.roll));
+        d[6] = static_cast<uint8_t>(127 + axis8(c.surfaces.pitch));
+        d[7] = static_cast<uint8_t>(127 + axis8(c.surfaces.yaw));
+        d[8] = unit8(c.surfaces.airbrake);
+    }
     return d;
 }
 inline bool readControls(const std::vector<uint8_t>& d, Controls& c) {
-    if (d.size() < 4) return false;
-    c.steer = static_cast<int8_t>(d[0]) / 127.f;
+    if (d.size() != 4 && d.size() != 5 && d.size() != 9) return false;
+    if (d.size() == 9 && (d[5] == 255 || d[6] == 255 || d[7] == 255)) return false;
+    c.steer = std::max(-1.f, static_cast<int8_t>(d[0]) / 127.f);
     c.throttle = d.size() > 4 && d[4] ? d[4] / -255.f : d[1] / 255.f;
     c.brake = d[2] / 255.f;
     c.handbrake = d[3] / 255.f;
+    c.plane = d.size() == 9;
+    c.surfaces = c.plane ? Surfaces{(d[5] - 127) / 127.f, (d[6] - 127) / 127.f, (d[7] - 127) / 127.f, d[8] / 255.f}
+                         : Surfaces{};
     return true;
 }
 // Worth sending again: a change a player would see (or 1 s passed, for a node lost with a late joiner: the server
 // keeps the newest anyway).
 inline bool controlsChanged(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
-    if (a.size() != b.size()) return true;
+    if (a.size() != b.size() || a.empty()) return true;
     if (std::abs(static_cast<int8_t>(a[0]) - static_cast<int8_t>(b[0])) > 3) return true;
-    for (size_t i = 1; i < a.size(); ++i)
-        if (std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i])) > 8) return true;
+    for (size_t i = 1; i < a.size(); ++i) {
+        const bool axis = i >= 5 && i <= 7;
+        if (std::abs(a[i] - b[i]) > (axis ? 3 : 8)) return true;
+        // Even a small deflection must clear immediately when the pilot lets go.
+        const int neutral = axis ? 127 : 0;
+        if (i >= 5 && (a[i] == neutral) != (b[i] == neutral)) return true;
+    }
     return false;
 }
 

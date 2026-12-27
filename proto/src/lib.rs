@@ -171,7 +171,7 @@ pub const NODE_VEHICLE: u8 = 4;
 pub const NODE_HEALTH: u8 = 5;
 /// u8 motion (MOTION_*), u8 bits (MB_*), u16 the vehicle being got into, i8 its seat (client/anim.h).
 pub const NODE_MOTION: u8 = 6;
-/// On a vehicle: i8 steering, u8 throttle, u8 brake, u8 handbrake (its driver's controls).
+/// On a vehicle: steering, throttle, brake, handbrake, optionally reverse and a plane's control surfaces.
 pub const NODE_CONTROLS: u8 = 7;
 /// On a vehicle, from its owner: 6 bytes of parts (doors open, doors broken, tyres burst, windows gone, body and
 /// engine health x 250), u8 flags (bit 0 burnout), u32 preset (client/vehstate.h).
@@ -2066,7 +2066,7 @@ pub fn read_motion_time(d: &[u8]) -> Option<u32> {
 }
 
 /// CONTROLS node: steering -1..1 (left negative, as the game reads it), throttle -1..1 (under 0: backing up, in a fifth
-/// byte that is there only then; an older reader sees no throttle), brake, handbrake 0..1.
+/// byte; an older reader sees no throttle), brake, handbrake 0..1.
 pub fn controls(steer: f32, throttle: f32, brake: f32, handbrake: f32) -> Vec<u8> {
     let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let mut v = vec![(steer.clamp(-1.0, 1.0) * 127.0).round() as i8 as u8, u(throttle), u(brake), u(handbrake)];
@@ -2076,13 +2076,34 @@ pub fn controls(steer: f32, throttle: f32, brake: f32, handbrake: f32) -> Vec<u8
     v
 }
 
+/// The fifth byte stays reserved for reverse, even at zero. Roll, pitch and yaw
+/// are biased by 127 (-1..1), followed by an unsigned air brake (0..1).
+pub fn plane_controls(base: [f32; 4], roll: f32, pitch: f32, yaw: f32, air_brake: f32) -> Vec<u8> {
+    let mut d = controls(base[0], base[1], base[2], base[3]);
+    d.resize(5, 0);
+    let finite = |x: f32| if x.is_finite() { x } else { 0.0 };
+    let axis = |x: f32| ((finite(x).clamp(-1.0, 1.0) * 127.0).round() as i16 + 127) as u8;
+    d.extend([axis(roll), axis(pitch), axis(yaw), (finite(air_brake).clamp(0.0, 1.0) * 255.0).round() as u8]);
+    d
+}
+
+pub fn read_plane_controls(d: &[u8]) -> Option<[f32; 4]> {
+    if d.len() != 9 || d[5..8].contains(&255) {
+        return None;
+    }
+    let axis = |b: u8| (b as f32 - 127.0) / 127.0;
+    Some([axis(d[5]), axis(d[6]), axis(d[7]), d[8] as f32 / 255.0])
+}
+
 pub fn read_controls(d: &[u8]) -> Option<[f32; 4]> {
-    let b = d.get(0..4)?;
+    if !matches!(d.len(), 4 | 5) && read_plane_controls(d).is_none() {
+        return None;
+    }
     let throttle = match d.get(4) {
         Some(&back) if back > 0 => -(back as f32) / 255.0,
-        _ => b[1] as f32 / 255.0,
+        _ => d[1] as f32 / 255.0,
     };
-    Some([b[0] as i8 as f32 / 127.0, throttle, b[2] as f32 / 255.0, b[3] as f32 / 255.0])
+    Some([(d[0] as i8 as f32 / 127.0).max(-1.0), throttle, d[2] as f32 / 255.0, d[3] as f32 / 255.0])
 }
 
 /// MELEE event data: phase (1 fights, 0 stops), the target's net id (0: no one), weapon, where the fighter is, and
@@ -3045,6 +3066,30 @@ mod tests {
         let s = "ñ".repeat(40);
         assert!(clip(&s).len() <= MAX_NAME);
         assert!(clip(&s).chars().all(|c| c == 'ñ'));
+    }
+
+    #[test]
+    fn plane_controls_keep_reverse_in_place_and_reject_invalid_tails() {
+        let base = [-1.0, 1.0, 0.0, 0.0];
+        let data = plane_controls(base, -1.0, 0.0, 1.0, 1.0);
+        assert_eq!(data, [129, 255, 0, 0, 0, 0, 127, 254, 255]);
+        assert_eq!(read_plane_controls(&data), Some([-1.0, 0.0, 1.0, 1.0]));
+        assert_eq!(read_controls(&[128, 0, 0, 0]).unwrap()[0], -1.0);
+        assert_eq!(&plane_controls(base, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY)[5..], [127, 127, 127, 0]);
+        for n in [4, 5, 9] {
+            assert_eq!(read_controls(&data[..n]), Some(base));
+        }
+        let back = plane_controls([0.0, -1.0, 0.0, 0.0], 0.0, 0.0, 0.0, 0.0);
+        assert_eq!(back, [0, 0, 0, 0, 255, 127, 127, 127, 0]);
+        assert_eq!(read_controls(&back), read_controls(&back[..5]));
+        for n in [3, 6, 7, 8, 10] {
+            assert_eq!(read_controls(&vec![0; n]), None);
+        }
+        for i in 5..8 {
+            let mut bad = data.clone();
+            bad[i] = 255;
+            assert_eq!(read_controls(&bad), None);
+        }
     }
 
     #[test]

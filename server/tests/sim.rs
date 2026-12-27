@@ -717,6 +717,63 @@ fn range_decides_who_is_known() {
     assert!(!w.cl[b].remotes.contains_key(&ida), "4 km apart");
 }
 
+#[test]
+fn plane_controls_follow_the_pilot_across_scope_and_handover() {
+    use vimp_proto::{plane_controls, vehicle, NODE_CONTROLS, NODE_VEHICLE};
+
+    let mut w = World::new(Conditions::bad(0.10), 7);
+    let (a, b) = (w.add("Ana"), w.add("Beto"));
+    let ana = w.id(a);
+    w.cl[a].hello_vehicles();
+    w.cl[b].hello_vehicles();
+    w.cl[a].claim(1, ENTITY_VEHICLE);
+    w.run(2000, |w| { w.walk(a, at(0.0)); w.walk(b, at(6.0)); });
+    let jet = w.cl[a].mine[&1];
+    // B can reach the seat but has never seen the controls version.
+    assert!(w.core.set_entity_distance_culling_radius(jet, 2.0));
+    let fly = |w: &mut World| {
+        w.walk(a, at(0.0));
+        w.walk(b, at(6.0));
+        if w.now % 50 == 0 {
+            let pilot = if w.cl[b].driving.contains_key(&jet) { b } else { a };
+            let t = w.local(pilot);
+            w.cl[pilot].send_vehicle_move(jet, at(0.0), t);
+        }
+    };
+    w.cl[a].set_node(ana, NODE_VEHICLE, vehicle(jet, -1));
+    let bank = plane_controls([0.0, 1.0, 0.0, 0.0], -1.0, 0.0, 0.0, 0.0);
+    w.cl[a].set_node(jet, NODE_CONTROLS, bank.clone());
+    w.run(2000, fly);
+    let late = w.add("Late");
+    w.run(1500, fly);
+    assert_eq!(w.cl[late].remotes[&jet].nodes[&NODE_CONTROLS].1, bank);
+    w.cl[a].set_node(ana, NODE_VEHICLE, vehicle(0, -1));
+    w.run(1500, fly);
+    let parked = w.add("Parked");
+    w.run(1500, fly);
+    assert_eq!(w.cl[parked].remotes[&jet].nodes[&NODE_CONTROLS].1, bank[..5]);
+    assert!(!w.cl[b].remotes.contains_key(&jet));
+    w.cl[b].request_seat(jet, -1, true);
+    w.run(1500, fly);
+    assert!(w.cl[b].driving.contains_key(&jet));
+    // The reservation gives B ownership and the previous version, but only
+    // the throttle may reach observers until B confirms the pilot seat.
+    let early = plane_controls([0.0, 0.5, 0.0, 0.0], 0.0, 0.0, 1.0, 0.0);
+    w.cl[b].set_node_after(jet, NODE_CONTROLS, early.clone());
+    w.run(1500, fly);
+    assert_eq!(w.cl[late].remotes[&jet].nodes[&NODE_CONTROLS], (2, early[..5].to_vec()));
+    let beto = w.id(b);
+    w.cl[b].set_node(beto, NODE_VEHICLE, vehicle(jet, -1));
+    let turn = plane_controls([0.0; 4], 0.0, 0.0, 1.0, 1.0);
+    w.cl[b].set_node(jet, NODE_CONTROLS, turn.clone());
+    w.run(1500, fly);
+    // Even a newer report from the former owner cannot supersede B's inputs.
+    assert_eq!(w.cl[a].remotes[&jet].nodes[&NODE_CONTROLS].0, 3);
+    w.cl[a].set_node_after(jet, NODE_CONTROLS, bank);
+    w.run(1500, fly);
+    assert_eq!(w.cl[late].remotes[&jet].nodes[&NODE_CONTROLS], (3, turn));
+}
+
 /// A jet that its pilot's game says flies is seen, with its pilot, from farther than a car; once no one flies it, from
 /// as far as a car. An older pilot's game says nothing: as before.
 #[test]

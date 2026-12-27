@@ -2300,7 +2300,7 @@ bool carRead(uint64_t store, anim::Controls& c) {
     }
 }
 
-bool carWrite(uint64_t store, const anim::Controls& c) {
+bool carWrite(uint64_t store, const anim::Controls& c, bool plane) {
     __try {
         auto wr = carFn<void (*)(uint64_t, uint64_t, const CtlVal*, uint32_t, uint32_t)>(6);
         CtlVal s{c.steer, 0}, t{c.throttle, 0}, b{c.brake, 0}, h{c.handbrake, 0};
@@ -2310,7 +2310,7 @@ bool carWrite(uint64_t store, const anim::Controls& c) {
         wr(store, kKeyHandbrake, &h, 1, 0);
         // V5: first gear while its driver holds both pedals, as the game's own drivers set it right before a burnout
         // (+0x3D1F3E0): in neutral the engine does not turn the wheels.
-        if (anim::burnoutPedals(c)) {
+        if (!plane && anim::burnoutPedals(c)) {
             const int32_t first = 1;
             CtlVal g{0, 1};
             std::memcpy(&g.v, &first, sizeof first);
@@ -2324,6 +2324,56 @@ bool carWrite(uint64_t store, const anim::Controls& c) {
 
 constexpr uint32_t kInBurnout = 4;  // of the store's word at +0xFC: what IS_VEHICLE_IN_BURNOUT reads
 constexpr uint32_t kApplyNow = 0xF9;  // bit 0: the controls written go to the car at its next step; a copy's wait up to 0.8 s
+
+// K5. The same float controls as the pilot's controller, on the same store as
+// the pedals. Let each plane animate its own surfaces, including coupled ones.
+namespace air {
+constexpr uint64_t roll = 0xCB2448C6ull << 32, pitch = 0x3F4BB8CCull << 32,
+                   yaw = 0xFDFFBE30ull << 32, airbrake = 0x3E97D654ull << 32;
+
+bool plane(uint64_t model) {
+    if (!model || g_airStats.errors || vimp::gamehost::runtime_info().game_build_stamp() != 1794606036u) return false;
+    __try {
+        return vimp::gamehost::vehicle_model_is_plane(model);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_airStats.errors; return false; }
+}
+
+// Both under the existing script lock. No keys, tags or store flags come from the network.
+bool read(uint64_t store, anim::Surfaces& out) {
+    __try {
+        auto rd = carFn<void (*)(uint64_t, CtlVal*, uint64_t)>(5);
+        CtlVal r{0, 1}, p{0, 1}, y{0, 1}, b{0, 1};
+        rd(store, &r, roll);
+        rd(store, &p, pitch);
+        rd(store, &y, yaw);
+        rd(store, &b, airbrake);
+        if (r.tag || p.tag || y.tag) return false;
+        out = {r.v, p.v, y.v, b.tag == 0 ? b.v : 0.f};
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_airStats.errors; return false; }
+}
+void write(uint64_t store, const anim::Surfaces& in) {
+    __try {
+        auto wr = carFn<void (*)(uint64_t, uint64_t, const CtlVal*, uint32_t, uint32_t)>(6);
+        CtlVal r{in.roll, 0}, p{in.pitch, 0}, y{in.yaw, 0}, b{in.airbrake, 0};
+        wr(store, roll, &r, 1, 0);
+        wr(store, pitch, &p, 1, 0);
+        wr(store, yaw, &y, 1, 0);
+        wr(store, airbrake, &b, 1, 0);
+        *reinterpret_cast<uint8_t*>(store + kApplyNow) |= 1;
+        ++g_airStats.written;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ++g_airStats.errors; }
+}
+
+// Promotion keeps the physical vehicle but discards the copy's next frame.
+// Never clear the controls under a local pilot.
+void release(Vehicle v) {
+    if (g_airStats.errors || !carFnsReady() || pedInSeat(v, -1) == pedread::local_ped() || !scriptLock()) return;
+    const uint64_t store = carStore(v);
+    if (store && store != ~0ull) write(store, {});
+    scriptUnlock();
+}
+}  // namespace air
 
 // V5: the game burns a car out at the end of its driver's own controller, which does not run for a copy. The same function,
 // called on the copy with its driver's pedals in it: it checks the pedals, the handbrake and the wheels on the ground
@@ -2353,6 +2403,12 @@ void carControlsBroken(const char* what) {
 // Ours, as the driver of a car with a network id: read 10 times a second, sent when they change and once a second
 // besides (NODE_CONTROLS; a copy takes them for 2 s).
 void carControlsOurs(Ped me, uint64_t now) {
+    if (now - g_airStats.at >= 60000) {
+        const auto& a = g_airStats;
+        if (a.at && (a.sent || a.received || a.written || a.errors))
+            logf("air surfaces: sent %u, recv %u, applied %u, errors %u", a.sent, a.received, a.written, a.errors);
+        g_airStats.at = now;
+    }
     static uint64_t lastSent = 0, lastLog = 0;
     static std::vector<uint8_t> sent;
     static uint16_t sentFor = 0;
@@ -2368,14 +2424,20 @@ void carControlsOurs(Ped me, uint64_t now) {
     Vehicle v = gta::invoke<Entity>(0xE5D157829F6B52FEull, me, FALSE);  // GET_VEHICLE_PED_IS_USING
     if (!v.valid() || pedInSeat(v, -1) != me) return;
     uint16_t net = 0;
+    uint64_t flyingModel = 0;
     for (auto& [l, mv] : g_myVehicles)
-        if (mv.veh == v) net = mv.net;
+        if (mv.veh == v) {
+            net = mv.net;
+            if (mv.flies) flyingModel = mv.model;
+        }
     if (!net || !carFnsReady()) return;
     uint64_t began = nowMs();
+    const bool plane = air::plane(flyingModel);
     if (!scriptLock()) return carControlsBroken("the script lock");
     uint64_t store = carStore(v);
     anim::Controls c;
     bool ok = store && store != ~0ull && carRead(store, c);
+    if (ok && plane) c.plane = air::read(store, c.surfaces);
     scriptUnlock();
     // A read that holds the game up is worse than wheels that do not turn on the copies.
     slow = nowMs() - began > 50 ? slow + 1 : 0;
@@ -2392,6 +2454,7 @@ void carControlsOurs(Ped me, uint64_t now) {
     std::vector<uint8_t> d = anim::controlsData(c);
     if (net != sentFor || anim::controlsChanged(d, sent) || now - lastSent >= 1000) {
         pushControls(net, d);
+        if (c.plane) ++g_airStats.sent;
         sent = d;
         sentFor = net;
         lastSent = now;
@@ -2407,19 +2470,24 @@ void carControlsOurs(Ped me, uint64_t now) {
 // last, so once they are old the throttle is let go of, once: a copy left backing up would keep its white lights on.
 void carControlsRemote(uint16_t id, Remote& rm, uint64_t now) {
     if (!rm.controlsAt || !ENTITY::DOES_ENTITY_EXIST(rm.ped)) return;
-    if (now - rm.controlsAt > 2000) {
-        if (rm.controls.throttle >= 0) return;
-        rm.controls.throttle = 0;
-    }
+    const bool stale = now - rm.controlsAt > 2000;
+    if (stale && rm.controls.throttle >= 0 && !rm.surfaces.previous) return;
+    const bool pedals = !stale || rm.controls.throttle < 0;
+    if (stale) rm.controls.throttle = 0;
+    const bool plane = (rm.controls.plane || rm.surfaces.previous) && air::plane(rm.spawnedModel);
+    if (!plane && rm.surfaces.previous) rm.surfaces = {};
+    const bool pilot = plane && remoteDriver(id);
     static uint64_t lastLog = 0;
     bool log = now - lastLog >= 1000;
     if (!carFnsReady()) return;
     if (!scriptLock()) return carControlsBroken("the script lock");
     uint64_t store = carStore(rm.ped);
-    bool ok = store && store != ~0ull && carWrite(store, rm.controls);
+    bool ok = store && store != ~0ull && (!pedals || carWrite(store, rm.controls, plane));
+    if (ok && plane && rm.surfaces.step(rm.controls, pilot, rm.controlsAt, now))
+        air::write(store, rm.surfaces.shown);
     static uint64_t frameAt = 0, frameMs = 16;
     if (now != frameAt) frameMs = std::clamp<uint64_t>(now - frameAt, 1, 50), frameAt = now;
-    const bool burnt = !ok || carBurnout(rm.ped, store, rm.controls, static_cast<float>(frameMs) / 1000.0f);
+    const bool burnt = !ok || !pedals || plane || carBurnout(rm.ped, store, rm.controls, static_cast<float>(frameMs) / 1000.0f);
     anim::Controls back;
     bool readBack = ok && log && carRead(store, back);
     scriptUnlock();

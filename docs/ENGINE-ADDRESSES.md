@@ -939,6 +939,7 @@ bytes before the first call.
 | store `+0xFC` | A word of flags. `4`: in a burnout, what `IS_VEHICLE_IN_BURNOUT` reads. `2`: set by `0x7DC679BC88D6D0F1`, which the lists call `SET_VEHICLE_BURNOUT`; with it set the game **refuses** a burnout. |
 | store `+0xF9` | Bit 0: the controls written go to the car at its next step. Without it a copy's wait in a batch, up to about 0.8 s (`0x51D74F0` decides). The client sets it during a burnout only. |
 | control `0x6C30709D` | The gear, an int (tag 1). A copy stands in neutral (0), where the engine does not turn its wheels: the client writes 1 during a burnout, as the game does for its own drivers (`0x3D1F3E0`). |
+| controls `0xCB2448C6`, `0x3F4BB8CC`, `0xFDFFBE30`, `0x3E97D654` | Plane roll, pitch, yaw and airbrake, floats (tag 0) in the same store. The pilot controller writes the axes at `0x3820F2E`–`0x3820FCF` and the brake at `0x381EB38`–`0x381EBE1`. The copy writes controls, leaving the model to move its own surfaces. |
 | `0x4EC17D0` | Sets a vehicle's lights each time it is updated (read in the exe, not watched in the game): with them allowed, the brake lights come on with the brake control over 0.1, or while `SET_VEHICLE_BRAKE_LIGHTS` asks for them (variable `0x6D5BC0DC`), and the variable `0x6AD8E078`, taken to be the reversing lights, with the throttle control under -0.01. Not called: a copy gets both from the pedals written into it. |
 | `0x515D910` | The wheels of a vehicle id. |
 | `0x519BFF0` | `(wheels, 0)`: how many of them touch the ground. |

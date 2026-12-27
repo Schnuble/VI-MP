@@ -168,6 +168,7 @@ inline float speed(Entity e) { return vimp::gamehost::entity_speed(ref(e)); }
 #pragma comment(lib, "ws2_32.lib")
 
 bool pedOrdersOk(Ped p, const char** why);  // animsync.h, for seatPed
+namespace air { void release(Vehicle v); }
 namespace {
 
 using namespace wire;
@@ -1594,6 +1595,7 @@ struct Remote : anim::CopyFight {
     uint64_t strikeAt = 0;
     uint64_t moveSlidAt = 0;
     anim::Controls controls;           // a vehicle: its driver's controls (NODE_CONTROLS)
+    anim::SurfaceMotion surfaces;
     uint64_t controlsAt = 0;
     // Network sync (jitter.h): how far behind the shared clock it is drawn (its adaptive delay), and the news it had.
     jitter::Delay delay;
@@ -1734,6 +1736,10 @@ NodeVersions g_nodeVersions;
 // A vehicle's CONTROLS node has its own count: after a hand-over the new driver's has to be newer than the last
 // driver's, and g_nodeVersions counts only our own.
 std::map<uint16_t, uint16_t> g_controlsVersion;
+struct AirStats {
+    uint64_t at = 0;
+    unsigned sent = 0, received = 0, written = 0, errors = 0;
+} g_airStats;
 int32_t g_sentVeh = -1;            // the VEHICLE node last sent: net << 8 | seat (-1: send again)
 uint64_t g_sentWeapon = ~0ull;     // weapon | aiming << 63
 aim::OwnAim g_ownAim;              // our aim flag as it is sent
@@ -2057,10 +2063,6 @@ bool applyNode(Remote& rm, uint8_t node, const std::vector<uint8_t>& d) {
         }
         return true;
     }
-    if (node == anim::NODE_CONTROLS) {
-        if (anim::readControls(d, rm.controls)) rm.controlsAt = nowMs();
-        return true;
-    }
     if (node == NODE_HEALTH && d.size() >= 3) {
         // A worker born before a respawn must not publish a ped at the old life's position.
         if (rm.kind == ENTITY_PLAYER && rm.haveHealth && rm.dead && d[2] == 0) {
@@ -2309,6 +2311,7 @@ bool promoteVehicleCopy(uint16_t net, uint16_t epoch, uint64_t now) {
     mv.lastNear = now;
     mv.epoch = epoch;
     mv.handed = true;
+    if (rm.surfaces.previous) air::release(mv.veh);
     ENTITY::SET_ENTITY_INVINCIBLE(mv.veh, FALSE);
     ENTITY::SET_ENTITY_COLLISION(mv.veh, TRUE, TRUE, FALSE);
     g_remotes.erase(f);  // its copy stays: it is ours now
@@ -2316,10 +2319,17 @@ bool promoteVehicleCopy(uint16_t net, uint16_t epoch, uint64_t now) {
     return true;
 }
 
+// The next frame releases any remaining deflection in the copy's store.
+void clearSurfaces(uint16_t net) {
+    auto copy = g_remotes.find(net);
+    if (copy != g_remotes.end()) copy->second.controls.plane = false;
+}
+
 // The server says who drives vehicle `net` now.
 void onOwner(uint16_t net, uint16_t owner, uint16_t epoch, uint8_t reason, uint64_t now) {
     VehInfo& vi = g_vehInfo[net];
     bool changed = vi.owner != owner || vi.epoch != epoch;
+    if (changed && vi.owner) clearSurfaces(net);
     vi.owner = owner;
     vi.epoch = epoch;
     if (changed || reason)
@@ -2442,6 +2452,7 @@ void onSeat(uint16_t net, int8_t seat, uint16_t player, uint8_t result, uint64_t
         return;
     }
     VehInfo& vi = g_vehInfo[net];
+    if (seat == -1 && (!player || (vi.seats.count(-1) && vi.seats.at(-1) != player))) clearSurfaces(net);
     if (player) vi.seats[seat] = player;
     else vi.seats.erase(seat);
     logf("seat: vehicle %u seat %d: %s", net, seat, player ? ("#" + std::to_string(player)).c_str() : "free");
@@ -2921,6 +2932,7 @@ void onItem(const Item& it, uint64_t now) {
         break;
     }
     case ITEM_GONE: {
+        g_controlsVersion.erase(it.net);
         // On re-entry the server sends occupied seats only; an old occupant may have left while out of scope.
         g_deferredVehicleGrants.erase(it.net);
         if (auto o = g_netOwner.find(it.net); o != g_netOwner.end() && static_cast<int>(o->second) == g_myId)
@@ -3018,7 +3030,20 @@ void onItem(const Item& it, uint64_t now) {
         if (indoorsync::onNode(it.net, it.node, it.data)) break; // INDOORS (indoors.h)
         if (towsync::onNode(it.net, it.node, it.version, it.data)) break;    // TOW (tow.h)
         if (fuelsync::onNode(it.net, it.node, it.version, it.data, now)) break;  // FUEL (fuel.h)
-        if (it.node == anim::NODE_CONTROLS) g_controlsVersion[it.net] = it.version;
+        if (it.node == anim::NODE_CONTROLS) {
+            anim::Controls controls;
+            if (!anim::readControls(it.data, controls)) break;
+            auto version = g_controlsVersion.find(it.net);
+            if (version != g_controlsVersion.end() && static_cast<int16_t>(it.version - version->second) <= 0) break;
+            g_controlsVersion[it.net] = it.version; // also seeds our first send after a handover
+            auto copy = g_remotes.find(it.net);
+            if (copy != g_remotes.end() && copy->second.kind == ENTITY_VEHICLE) {
+                copy->second.controls = controls;
+                copy->second.controlsAt = now;
+                if (controls.plane) ++g_airStats.received;
+            }
+            break;
+        }
         auto f = g_remotes.find(it.net);
         if (f == g_remotes.end()) break;
         Remote& rm = f->second;
@@ -4463,6 +4488,7 @@ void deletePed(Remote& rm) {
             logf("player copy: disappearance not confirmed (scope=%llu)", (unsigned long long)rm.playerSpawn.occurrence);
     }
     rm.phoneCopy = {};
+    rm.surfaces = {};
     rm.spawned = false;
     rm.ped = Ped{};
     forgetBodyPlayback(rm);
@@ -5202,6 +5228,7 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer
     if (!entity_view::exists(rm.ped)) {
         logf("vehicle %u: the game removed our copy; creating it again", id);
         rm.spawned = false;
+        rm.surfaces = {};
         rm.ped = Vehicle{};
         rm.nextSpawnTry = now + 1000;
         return;
@@ -5627,7 +5654,9 @@ void driveVehicle(uint16_t id, Remote& rm, uint64_t now, const Vector3& observer
     }
     // V5: a copy left alone falls asleep, and the game runs no wheels on a car that sleeps: it burnt nothing out with its
     // driver's pedals in it. ACTIVATE_PHYSICS does not wake it; the pull to its place, written every frame, does.
-    const bool burning = grounded && rm.controlsAt && now - rm.controlsAt <= 2000 && anim::burnoutPedals(rm.controls);
+    // Brake and throttle together on the runway must not rock a plane like a car doing a burnout.
+    const bool burning = grounded && !rm.surfaces.previous && rm.controlsAt && now - rm.controlsAt <= 2000 &&
+                         anim::burnoutPedals(rm.controls);
     // The tyres smoke only while they slide over the ground: on a car held perfectly still they gave one puff and no more
     // (seen in the game, the same car on the same spot). So one that burns out where it stands rocks by 5 mm.
     if (burning && poseHoriz < 0.5f) vx += 0.15f * static_cast<float>(std::sin(static_cast<double>(now) * 0.03));

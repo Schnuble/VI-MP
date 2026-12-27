@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <string>
 
 #include "anim.h"
@@ -431,6 +432,74 @@ static void seatTests() {
     CHECK(firstFreeSeat({}) == -2);
 }
 
+static void surfaceTests() {
+    Controls c{-1.f, 0.5f, 1.f, 0.f, {-1.f, 0.5f, 1.f, 0.25f}, true};
+    SurfaceMotion motion;
+    CHECK(!motion.step(c, false, 100, 100));
+    CHECK(motion.step(c, true, 100, 100) && motion.shown.roll == -1.f);
+    auto turn = c;
+    turn.surfaces = {1.f, -1.f, 0.f, 1.f};
+    CHECK(motion.step(turn, true, 115, 115));
+    CHECK(motion.shown.roll > -1.f && motion.shown.roll < 0.f && motion.shown.airbrake > .25f);
+    CHECK(motion.step(turn, true, 115, 500) && motion.shown.roll == 1.f);
+    CHECK(motion.step(turn, true, 115, 2116) && motion.shown.roll == 0.f && motion.shown.airbrake == 0.f);
+    CHECK(!motion.step(turn, true, 115, 2150));  // release once
+    CHECK(motion.step(c, true, 2160, 2160));
+    CHECK(motion.step(c, false, 2160, 2170) && motion.shown.yaw == 0.f);
+    CHECK(motion.step(c, true, 2190, 2190));
+    CHECK(motion.step(Controls{}, true, 2191, 2191) && motion.shown.pitch == 0.f);
+    auto d = controlsData(c);
+    CHECK((d == std::vector<uint8_t>{129, 128, 255, 0, 0, 0, 191, 254, 64}));
+    Controls rc;
+    CHECK(readControls(d, rc) && rc.plane && rc.steer == -1.f && rc.throttle > 0.f);
+    CHECK(rc.surfaces.roll == -1.f && rc.surfaces.yaw == 1.f && std::fabs(rc.surfaces.pitch - 0.5f) < 0.004f &&
+          std::fabs(rc.surfaces.airbrake - 0.25f) < 0.002f);
+    CHECK(controlsData(rc) == d);
+    // Both legacy lengths must clear the previous pilot's surface values.
+    for (float throttle : {0.5f, -0.5f}) {
+        c.throttle = throttle;
+        c.plane = true;
+        d = controlsData(c);
+        CHECK(readControls(d, rc) && rc.plane && std::fabs(rc.throttle - throttle) < 0.002f);
+        c.plane = false;
+        const auto old = controlsData(c);
+        CHECK(old.size() == (throttle < 0 ? 5u : 4u) && std::equal(old.begin(), old.end(), d.begin()));
+        CHECK(controlsChanged(d, old) && controlsChanged(old, d));
+        CHECK(readControls(old, rc) && !rc.plane && rc.surfaces.roll == 0 && rc.surfaces.pitch == 0 &&
+              rc.surfaces.yaw == 0 && rc.surfaces.airbrake == 0);
+    }
+
+    // Reject partial, oversized or reserved values without changing the last good controls.
+    CHECK(readControls(d, rc));
+    const auto rejected = [&](const std::vector<uint8_t>& bad) {
+        CHECK(!readControls(bad, rc) && controlsData(rc) == d);
+    };
+    for (unsigned n : {0u, 1u, 2u, 3u, 6u, 7u, 8u, 10u}) rejected(std::vector<uint8_t>(n));
+    for (int i = 5; i <= 7; ++i) {
+        auto bad = d;
+        bad[i] = 255;
+        rejected(bad);
+    }
+
+    const std::vector<uint8_t> neutral{0, 0, 0, 0, 0, 127, 127, 127, 0};
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    CHECK(controlsData(Controls{nan, nan, inf, -inf, {nan, inf, -inf, nan}, true}) == neutral);
+    CHECK((controlsData(Controls{0, 0, 0, 0, {-2.f, 2.f, -0.5f, 2.f}, true}) ==
+           std::vector<uint8_t>{0, 0, 0, 0, 0, 0, 254, 63, 255}));
+    CHECK(readControls(neutral, rc) && rc.plane && controlsData(rc) == neutral);
+    CHECK(!controlsChanged(neutral, neutral));
+    for (int i = 5; i <= 8; ++i) {
+        auto small = neutral;
+        ++small[i];
+        CHECK(controlsChanged(neutral, small) && controlsChanged(small, neutral));
+        auto changed = small;
+        changed[i] += i == 8 ? 8 : 3;
+        CHECK(!controlsChanged(small, changed));
+        ++changed[i];
+        CHECK(controlsChanged(small, changed));
+    }
+}
+
 static void wireTests() {
     MotionNode m;
     m.motion = M_SPRINT;
@@ -789,6 +858,7 @@ int main() {
     groundTests();
     besideTests();
     seatTests();
+    surfaceTests();
     wireTests();
     std::printf("anim_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
