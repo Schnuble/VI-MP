@@ -129,6 +129,10 @@ bool vehicle_bone_at(EntityRef v, std::uint32_t bone, float world[3]) {
     return true;
 }
 
+void raise_trailer_legs_this_frame(EntityRef trailer) {
+    VEHICLE::_0x2CA2B25AA4F2F072(Vehicle{trailer.first, trailer.second});  // SET_TRAILER_LEGS_RAISED
+}
+
 void set_vehicle_draw_distance(EntityRef v, int metres) {
     ENTITY::SET_ENTITY_LOD_DIST(Vehicle{v.first, v.second}, metres);
 }

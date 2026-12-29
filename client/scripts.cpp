@@ -3280,7 +3280,9 @@ int h_spawn_ped(lua_State* L) {
 int h_spawn_result(lua_State* L) {
     Entity e{};
     const bool consume = lua_isnoneornil(L, 2) || lua_toboolean(L, 2);
-    int r = g_env.vehicleResult ? g_env.vehicleResult(vmOf(L)->name, static_cast<int>(luaL_checkinteger(L, 1)), &e, consume) : -1;
+    const bool networked = consume && lua_isboolean(L, 3) && lua_toboolean(L, 3);
+    int r = g_env.vehicleResult ? g_env.vehicleResult(vmOf(L)->name, static_cast<int>(luaL_checkinteger(L, 1)), &e,
+                                                   consume, networked) : -1;
     if (r == 0) lua_pushnil(L);
     else if (r < 0 || !e.valid()) lua_pushboolean(L, 0);
     else lua_pushinteger(L, handleOf(e));

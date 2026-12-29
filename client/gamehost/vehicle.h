@@ -40,6 +40,7 @@ void from_vehicle_to_world(EntityRef vehicle, const float local[3], float world[
 std::uint32_t vehicle_bones(EntityRef vehicle, const std::uint32_t* bones, int count);
 // Where one is. False: it does not have it.
 bool vehicle_bone_at(EntityRef vehicle, std::uint32_t bone, float world[3]);
+void raise_trailer_legs_this_frame(EntityRef trailer);
 // How far away the game still draws it, in metres.
 void set_vehicle_draw_distance(EntityRef vehicle, int metres);
 // Turns a vehicle's radio on at a station, by its place in the game's list (GET_PLAYER_RADIO_STATION_INDEX). False: no such

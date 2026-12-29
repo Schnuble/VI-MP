@@ -100,8 +100,8 @@ function CreateAudioSubmix(name) end
 function CreateDui(url, width, height) end
 
 --- Spawns a GTA VI vehicle asynchronously and yields the script thread until ready.
---- Call from a thread that can yield. Both (model, x, y, z, heading, plate) and (model, vector3, heading, plate) accept an optional plate. FiveM's networking booleans after heading are ignored. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.
----@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string): integer
+--- Call from a thread that can yield. With xyz or vector3, pass true after the heading or the plate to request sharing. FiveM's isNetwork, netMissionEntity pair also works in place of a plate. The mission flag is ignored. The usual vehicle limits apply and VehToNet can return 0 until the server assigns an id. A vehicle without plate support still spawns. Check the result with GetVehicleNumberPlateText.
+---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string, isNetwork?: boolean): integer
 ---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
 ---@overload fun(model: VimpModelKey|string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer
 ---@param model VimpModelKey|string #GTA VI 64-bit model key (from GetEntityModel or '0x...' hex key), not a GTA V model name hash.
@@ -110,8 +110,9 @@ function CreateDui(url, width, height) end
 ---@param z? number #World Z coordinate.
 ---@param heading? number #Spawn heading in degrees (default 0.0).
 ---@param plate? string #Initial plate text. The same rules apply as for SetVehicleNumberPlateText.
+---@param isNetwork? boolean #Pass true to request sharing before anyone enters or tows the vehicle. Defaults to false.
 ---@return integer #Vehicle handle, or 0 for invalid plate text or a failed spawn.
-function CreateVehicle(model, x, y, z, heading, plate) end
+function CreateVehicle(model, x, y, z, heading, plate, isNetwork) end
 
 --- Marks an entity as a mission entity and deletes it cleanly.
 --- Wraps GTA VI's SET_ENTITY_AS_MISSION_ENTITY + pointer-taking DELETE_ENTITY so scripts can pass the handle by value.

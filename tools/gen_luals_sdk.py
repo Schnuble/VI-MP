@@ -109,9 +109,9 @@ def declared_function(name: str, item: dict) -> list[str]:
     describe(lines, item["summary"])
     describe(lines, item.get("notes", ""))
     if name == "CreateVehicle":
-        # A vector shifts the plate into the Z slot. FiveM scripts can still pass networking flags instead.
+        # A vector shifts the plate into the Z slot. A boolean in the plate slot is FiveM's isNetwork.
         lines.extend([
-            "---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string): integer",
+            "---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading?: number, plate?: string, isNetwork?: boolean): integer",
             "---@overload fun(model: VimpModelKey|string, pos: VimpVector3, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer",
             "---@overload fun(model: VimpModelKey|string, x: number, y: number, z: number, heading: number, isNetwork: boolean, netMissionEntity?: boolean): integer",
         ])

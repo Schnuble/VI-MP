@@ -1145,7 +1145,7 @@ int pauseTest() {
 // the game. The worker finishes one car before stop and another after it.
 int vehicleJobsTest() {
     static scriptvehiclejobs::Registry<Entity> requests;
-    static int ticket = 0, delivered = 0, plateAttempts = 0;
+    static int ticket = 0, delivered = 0, plateAttempts = 0, shared = 0;
     static std::vector<std::pair<std::string, Entity>> abandoned;
     scripts::Env env;
     env.log = [](const char* line) {
@@ -1157,10 +1157,15 @@ int vehicleJobsTest() {
         if (model != 0x10B562DEC1E138AAull || x != 1 || y != 2 || z != 3 || h != 4) ++g_errors;
         return requests.ask(++ticket, res) ? ticket : 0;
     };
-    env.vehicleResult = [](const std::string& res, int id, Entity* out, bool consume) {
+    env.vehicleResult = [](const std::string& res, int id, Entity* out, bool consume, bool networked) {
         switch (requests.poll(id, res, *out, consume)) {
         case scriptvehiclejobs::Poll::Pending: return 0;
-        case scriptvehiclejobs::Poll::Ready: return 1;
+        case scriptvehiclejobs::Poll::Ready:
+            if (networked) {
+                if (!consume || res != "viewer") ++g_errors;
+                ++shared;
+            }
+            return 1;
         default: return -1;
         }
     };
@@ -1191,7 +1196,7 @@ int vehicleJobsTest() {
     if (ticket != 0) ++g_errors;
     startTestResource("garage", R"lua(
         local function request()
-            CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4)
+            CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4, true)
             error('stopped garage continued')
         end
         CreateThread(request)
@@ -1201,7 +1206,7 @@ int vehicleJobsTest() {
     if (ticket != 2) ++g_errors;
     startTestResource("viewer", R"lua(
         -- The managed top-level resource itself remains allowed to wait.
-        assert(CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4) > 0)
+        assert(CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4, true) > 0)
         print('viewer received')
     )lua");
     scripts::tick();
@@ -1216,7 +1221,7 @@ int vehicleJobsTest() {
     if (requests.complete(2, late, 2) || !requests.complete(3, someoneElses, 2)) ++g_errors;
     for (int i = 0; i < 5; ++i) scripts::tick();
     startTestResource("dealer", R"lua(
-        CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4, 'TEST')
+        CreateVehicle('0x10B562DEC1E138AA', 1, 2, 3, 4, 'TEST', true)
         error('stopped dealer continued')
     )lua");
     scripts::tick();
@@ -1226,7 +1231,7 @@ int vehicleJobsTest() {
     scripts::onBlob(5, std::vector<uint8_t>{'d', 'e', 'a', 'l', 'e', 'r'});
     if (abandoned.size() != 2 || abandoned.back().first != "dealer" || !(abandoned.back().second == late)) ++g_errors;
     scripts::reset();
-    if (abandoned.size() != 2 || delivered != 1) ++g_errors;
+    if (abandoned.size() != 2 || delivered != 1 || shared != 1) ++g_errors;
     std::printf(g_errors ? "vehicle jobs test failed: %d\n" : "vehicle jobs test passed\n", g_errors);
     return g_errors ? 1 : 0;
 }
@@ -1251,7 +1256,7 @@ int pedTest() {
         g_pedTicks = 0;
         return ++g_pedAsks;
     };
-    env.vehicleResult = [](const std::string& res, int ticket, Entity* out, bool) {
+    env.vehicleResult = [](const std::string& res, int ticket, Entity* out, bool, bool) {
         if (res != "shop") ++g_errors;
         if (++g_pedTicks < 3) return 0;
         if (ticket == 3) return -1;
@@ -1872,7 +1877,7 @@ int tuningTest() {
         if (std::strstr(line, "script error")) ++g_errors;
     };
     env.askVehicle = [](const std::string&, uint64_t, float, float, float, float) { return 1; };
-    env.vehicleResult = [](const std::string&, int, Entity* out, bool) { out->a = 1; out->b = 1; return 1; };
+    env.vehicleResult = [](const std::string&, int, Entity* out, bool, bool) { out->a = 1; out->b = 1; return 1; };
     env.getDrivetrain = [](Entity v, drivetrain::Readings& out) -> const char* {
         if (!v.valid()) return "invalid vehicle";
         out.gear = -1, out.next = 1, out.hasReverse = true, out.ratios = {3.5f, 2.f}, out.temperature = 90.f, out.maxRpm = 6500.f;
@@ -2028,9 +2033,18 @@ int plateTest() {
         if (std::strstr(line, "script error")) ++g_errors;
     };
     static int spawns = 0, changes = 0;
+    static std::vector<int> shared;
     static std::string have;
     env.askVehicle = [](const std::string&, uint64_t, float, float, float, float) { return ++spawns; };
-    env.vehicleResult = [](const std::string&, int ticket, Entity* out, bool) { out->a = ticket; out->b = 1; return 1; };
+    env.vehicleResult = [](const std::string&, int ticket, Entity* out, bool consume, bool networked) {
+        if (networked) {
+            if (!consume || (ticket == 8 && have != "NET")) ++g_errors;
+            shared.push_back(ticket);
+        }
+        out->a = ticket;
+        out->b = 1;
+        return 1;
+    };
     env.vehiclePlate = [](Entity v, const std::string& text, std::string& actual, bool& pending) {
         if (!v.valid()) return false;
         if (!text.empty()) {
@@ -2069,12 +2083,17 @@ int plateTest() {
             assert(CreateVehicle(1, 1, 2, 3, 0, true, true) ~= 0 and CreateVehicle(1, 1, 2, 3) ~= 0)
             local blank = CreateVehicle(1, 1, 2, 3, 0, '')
             assert(blank ~= 0 and GetVehicleNumberPlateText(blank) == '')
+            assert(CreateVehicle(1, vector3(1, 2, 3), 0, true) ~= 0)
+            assert(CreateVehicle(1, 1, 2, 3, 0, false, true) ~= 0)
+            assert(CreateVehicle(1, vector3(1, 2, 3), 0, 'net', true) ~= 0)
+            assert(CreateVehicle(1, vector3(1, 2, 3), 0, false, true) ~= 0)
+            assert(CreateVehicle(1, 1, 2, 3, 0, true, false) ~= 0)
             print('plates ok')
         end)
     )lua");
     for (int i = 0; i < 10; ++i) { scripts::tick(); Sleep(10); }
     expectLines(g_shownLines, "plates ok", 1);
-    if (spawns != 5 || changes != 6) ++g_errors;
+    if (spawns != 10 || changes != 7 || shared != std::vector<int>{3, 6, 8, 10}) ++g_errors;
     scripts::reset();
     return g_errors ? 1 : 0;
 }
@@ -2116,7 +2135,7 @@ int weaponRemoveTest() {
         if (std::strstr(line, "script error")) ++g_errors;
     };
     env.askVehicle = [](const std::string&, uint64_t, float, float, float, float) { return 1; };
-    env.vehicleResult = [](const std::string&, int ticket, Entity* out, bool) { out->a = ticket; out->b = 1; return 1; };
+    env.vehicleResult = [](const std::string&, int ticket, Entity* out, bool, bool) { out->a = ticket; out->b = 1; return 1; };
     static std::vector<uint32_t> asked;
     env.removeWeapon = [](Entity ped, uint32_t item) {
         if (!ped.valid()) return -2;

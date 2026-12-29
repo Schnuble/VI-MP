@@ -36,6 +36,23 @@ inline bool read(const std::vector<uint8_t>& d, uint16_t& trailer, uint8_t& how)
 
 enum class Do { None, Share, Ask, Hook, LetGo };
 
+// A loose copy needs the legs held up every frame. Probe its skeleton only on first sight or while it is loading.
+template <class Handle>
+struct LandingLegs {
+    Handle body{};
+    bool present = false;
+
+    template <class Probe>
+    bool raise(uint8_t how, Handle copy, bool look, Probe hasLegs) {
+        if (how != kTrailerHitch) return false;
+        if (copy != body || (!present && look)) {
+            body = copy;
+            present = hasLegs(copy);
+        }
+        return present;
+    }
+};
+
 // What the game and our books say of the truck we drive.
 struct In {
     uint16_t truck = 0;       // its net id (0: not known yet)

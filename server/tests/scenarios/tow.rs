@@ -1,7 +1,7 @@
 //! V13: a trailer goes with the truck: no one who touches it gets it while the truck has a driver, and it passes to who
 //! takes the wheel next.
 use super::{at, Conditions, World};
-use vimp_proto::{blob, read_tow, tow, Pose, ENTITY_VEHICLE, F_VEHICLE, NODE_TOW, TOW_HOOK, TOW_TRAILER};
+use vimp_proto::{appearance, blob, read_tow, tow, Pose, ENTITY_VEHICLE, F_VEHICLE, NODE_APPEARANCE, NODE_TOW, TOW_HOOK, TOW_TRAILER};
 
 #[test]
 fn a_trailer_goes_with_who_drives_the_truck() {
@@ -23,16 +23,17 @@ fn goes_with_the_truck(how: u8) {
         }
         w.cl[a].claim(1, ENTITY_VEHICLE);
         w.cl[a].claim(2, ENTITY_VEHICLE);
-        let car = |x: f32| Pose { pos: [x, 0.0, 0.0], flags: F_VEHICLE, ..Pose::default() };
         // Everyone stands by; who has the truck and the trailer keeps saying where they are.
         let stand = |w: &mut World, cars: Option<(u16, u16)>, ms| {
             w.run(ms, |w| {
                 for i in 0..w.cl.len() {
                     w.walk(i, at(1.0 + i as f32));
-                    for (net, x) in cars.iter().flat_map(|c| [(c.0, 0.0), (c.1, -8.0)]) {
+                    let Some((truck, trailer)) = cars else { continue };
+                    for (net, x) in [(truck, 0.0), (trailer, -8.0)] {
                         if w.cl[i].driving.contains_key(&net) || w.cl[i].mine.values().any(|n| *n == net) {
                             let now = w.now;
-                            w.cl[i].send_vehicle_move(net, car(x), now);
+                            let flags = if net == truck && w.cl[i].driving.contains_key(&net) { F_VEHICLE } else { 0 };
+                            w.cl[i].send_vehicle_move(net, Pose { pos: [x, 0.0, 0.0], flags, ..Pose::default() }, now);
                         }
                     }
                 }
@@ -41,7 +42,16 @@ fn goes_with_the_truck(how: u8) {
         stand(&mut w, None, 3_000);
         let (truck, trailer) = (w.cl[a].mine[&1], w.cl[a].mine[&2]);
         let cars = Some((truck, trailer));
-        stand(&mut w, cars, 1_000);
+        // A networked script spawn already has a model and a pose before anybody takes the wheel.
+        let model = appearance(42, 0);
+        w.cl[a].set_node(trailer, NODE_APPEARANCE, model.clone());
+        stand(&mut w, cars, 3_000);
+        for i in [b, seer] {
+            let waiting = &w.cl[i].remotes[&trailer];
+            assert_eq!(waiting.nodes[&NODE_APPEARANCE].1, model, "seed {seed}: waiting at the depot");
+            assert_eq!(waiting.timeline.at(waiting.timeline.last_t().unwrap()).unwrap().pos[0], -8.0, "seed {seed}: trailer position");
+            assert!(!w.cl[i].remotes[&truck].nodes.contains_key(&NODE_TOW), "seed {seed}: still unhitched");
+        }
         w.cl[a].request_seat(truck, -1, true);
         w.cl[a].set_node(truck, NODE_TOW, tow(trailer, how));
         stand(&mut w, cars, 4_000);
@@ -66,5 +76,6 @@ fn goes_with_the_truck(how: u8) {
         w.cl[b].set_node_after(truck, NODE_TOW, tow(0, TOW_TRAILER));
         stand(&mut w, cars, 2_000);
         assert_eq!(says(&w, seer), Some((0, TOW_TRAILER)), "seed {seed}: unhooked by its new driver");
+        assert_eq!(w.cl[seer].remotes[&trailer].nodes[&NODE_APPEARANCE].1, model, "seed {seed}: same trailer after release");
     }
 }

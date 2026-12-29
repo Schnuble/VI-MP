@@ -1477,19 +1477,19 @@ if not IS_SERVER then
 
 	-- Entities FiveM makes in one call; GTA VI makes them over a few frames, so these wait (call them from a thread).
 	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one), not a GTA V name hash.
-	function CreateVehicle(model, x, y, z, heading, plate)
+	function CreateVehicle(model, x, y, z, heading, plate, isNetwork)
 		requireWaitThread() -- fail before allocating a ticket the caller cannot consume
-		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading, plate = x.x, x.y, x.z, y, z end
-		-- FiveM's isNetwork boolean in the same position is still ignored.
-		if type(plate) == 'boolean' then plate = nil end
+		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading, plate, isNetwork = x.x, x.y, x.z, y, z, heading end
+		-- FiveM's isNetwork takes the plate slot. Its following mission flag never enables sharing.
+		if type(plate) == 'boolean' then isNetwork, plate = plate, nil end
 		local ticket = host.spawn_vehicle(tonumber(model) or 0, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0, plate)
 		if not ticket then return 0 end
 		-- While the plate is loading, keep the ticket so a resource stop can reclaim the car.
 		local consume = plate == nil
-		local vehicle = host.spawn_result(ticket, consume)
+		local vehicle = host.spawn_result(ticket, consume, isNetwork == true)
 		while vehicle == nil do
 			Wait(0)
-			vehicle = host.spawn_result(ticket, consume)
+			vehicle = host.spawn_result(ticket, consume, isNetwork == true)
 		end
 		-- The visual can arrive after the vehicle. Return the handle even if this model has no plate.
 		if vehicle and plate then
@@ -1498,7 +1498,7 @@ if not IS_SERVER then
 				if ok or not pending then break end
 				Wait(50)
 			end
-			vehicle = host.spawn_result(ticket)
+			vehicle = host.spawn_result(ticket, true, isNetwork == true)
 		end
 		return vehicle or 0
 	end

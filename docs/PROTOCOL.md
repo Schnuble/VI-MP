@@ -292,6 +292,10 @@ blob, takes part; an older client or server ignores the blob and everything stay
 - A change of routing bucket takes effect immediately for observers of vehicle seats and vehicle/NPC ownership;
   the server does not use the previous scope tick to notify observers in a different bucket. The old and new
   owners still receive the handover itself, and an occupant and vehicle owner still receive their seat update.
+- A client script requesting a networked vehicle sends the usual vehicle CLAIM (kind 2) when it takes the
+  spawn result. A waiting trailer can thus have an id before hitching. The driver reuses that id in TOW.
+  Observers hold a trailer's landing legs up while TOW names it on a hitch (how 0). A tow truck's hook
+  (how 1) leaves them alone. This needs no extra field or message.
 - Joining again (a new session, a new id): the game's client asks for each of its vehicles back under its
   old entity (the wheel, when the server keeps it; it is the same car: same model, within 25 m) and claims
   one anew only if that entity does not come back within 4 s (an older server) or is refused. If someone

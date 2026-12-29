@@ -15,8 +15,35 @@ int main() {
     CHECK(read({3, 1}, t, how) && t == 0x0103 && how == kTrailerHitch);     // an older client's: a trailer
     CHECK(read({3, 1, 77}, t, how) && how == kTrailerHitch);                // a newer one's we do not know
 
+    LandingLegs<int> legs;
+    int probes = 0;
+    bool loaded = false;
+    auto hasLegs = [&](int body) { ++probes; return body == 6 && loaded; };
+    CHECK(!legs.raise(kTowHook, 6, true, hasLegs) && !probes);
+    CHECK(!legs.raise(kTrailerHitch, 6, false, hasLegs) && probes == 1);
+    loaded = true;
+    CHECK(!legs.raise(kTrailerHitch, 6, false, hasLegs) && probes == 1);
+    CHECK(legs.raise(kTrailerHitch, 6, true, hasLegs) && probes == 2);
+    for (int i = 0; i < 30; ++i) CHECK(legs.raise(kTrailerHitch, 6, i % 12 == 0, hasLegs));
+    CHECK(probes == 2 && !legs.raise(kTowHook, 6, true, hasLegs));
+    CHECK(!legs.raise(kTrailerHitch, 8, false, hasLegs) && probes == 3);  // same net id, new copy
+
     bool ch = false;
     uint16_t say = 9;
+    // A script already claimed the trailer. Hitching before or after its reply must not send a second CLAIM.
+    Driver claimed;
+    In registered;
+    registered.truck = 4;
+    registered.tows = registered.trailerOurs = true;
+    CHECK(claimed.step(registered, 1000, ch, say) == Do::None && !ch);
+    registered.trailer = 12;
+    CHECK(claimed.step(registered, 1200, ch, say) == Do::None && ch && say == 12);
+    registered.said = say;
+    CHECK(claimed.step(registered, 1400, ch, say) == Do::None && !ch);
+    claimed.left();
+    registered.said = 0;
+    CHECK(claimed.step(registered, 1600, ch, say) == Do::None && ch && say == 12);
+
     // A trailer nobody shares: shared, then said once it has its id.
     Driver d;
     In in;

@@ -160,7 +160,7 @@ The default timeout is 5,000 ms unless the server replicates `vimp_callback_time
 
 | Function | Arguments & units | Returns | Notes |
 |---|---|---|---|
-| `CreateVehicle(model, x, y, z [, heading [, plate]])` | `model: int\|string` (**64-bit model key**), coords (**meters**, or `vector3`), `heading` (**degrees**, default `0`) | `entity` (`0` on fail) | **Must be called inside a thread** — yields until GTA VI finishes async vehicle creation. An optional plate string goes after the heading, including in the vector form. The FiveM networking boolean is still ignored. Invalid text returns 0 before creation. If the plate visual is late, waits up to about three more seconds. A model without a usable plate still returns its handle. Check with the getter. Stopping the resource cancels requests that have not returned a handle. Abandoned ready results expire after 30 s. A returned vehicle is managed by the caller as before. |
+| `CreateVehicle(model, x, y, z [, heading [, plate [, isNetwork]]])` | `model: int\|string` (**64-bit model key**), coords (**meters**, or `vector3`), `heading` (**degrees**, default `0`), `plate` (string), `isNetwork` (boolean, default `false`) | `entity` (`0` on fail) | **Must be called inside a thread** — yields until GTA VI finishes async vehicle creation. Pass `true` after the heading or the plate to request sharing as soon as the vehicle is ready. Both coordinate forms also accept FiveM's `isNetwork, netMissionEntity` in place of the plate. The mission flag is ignored. Invalid plate text returns 0 before creation. If the plate visual is late, waits up to about three more seconds. A model without a usable plate still returns its handle. Check with the getter. Stopping the resource cancels requests that have not returned a handle. Abandoned ready results expire after 30 s. A returned vehicle is managed by the caller as before. |
 | `GetVehicleNumberPlateText(vehicle)` | local vehicle handle | `string` or `nil` | Reads the rendered vehicle's text without padding, `""` for a plate a script blanked. Unavailable for invalid handles, a missing plate or unsupported builds. |
 | `SetVehicleNumberPlateText(vehicle, text)` | local vehicle handle, 1–8 ASCII letters, digits or internal spaces, or `""` | `boolean` | Uppercases letters. `""` leaves the plate on the car without characters; for a shared vehicle that needs a server that knows blank plates. True after local readback. For a shared vehicle only its network owner can propose a change, and a server assignment takes priority. |
 | `GetVehicleSignText(vehicle)` | local vehicle handle | `string` or `nil` | The number on a police car, the game's own cars included. `nil` without one, or on an unsupported build. |
@@ -821,8 +821,12 @@ end)
 | `FindNextPed(find)`, `...Vehicle`, `...Object`, `...Pickup` | `find: integer` | `found: boolean, entity` | |
 | `EndFindPed(find)`, `...Vehicle`, `...Object`, `...Pickup` | `find: integer` | — | A resource has 32 open at most: the oldest one ends. |
 
-- Shared entities are the players, the vehicles someone drives or drove, and the traffic, parked cars and NPCs that VI:MP
-  shares. A vehicle from `CreateVehicle` has no id until someone drives it. Objects never have one.
+- VI:MP shares players, vehicles, traffic, parked cars and NPCs. Objects never have a network id.
+- `CreateVehicle(GetModelKey('trailers'), pos, heading, true)` requests a shared trailer before anyone hitches it.
+  For a vehicle with a plate, use `CreateVehicle(model, pos, heading, 'LOG123', true)`. Only the spawning client
+  should make this call. The usual vehicle limits apply. The local handle can arrive before the server assigns
+  an id, so `VehToNet(vehicle)` may still return `0`. Omit the flag or pass `false` for a local preview.
+  Entering or towing the vehicle can still share it later.
 - Plates use the same network id as the car. When the vehicle is first shared, the owner reports its current plate,
   including a plate set before driving. A local write does not confirm server acceptance. An older server keeps the
   change local. The visual adapter currently checks game build 1.0.2.1 and the engine entry points before use.

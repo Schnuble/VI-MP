@@ -510,6 +510,7 @@ void hello();
 }  // namespace indoorsync
 namespace towsync {  // towsync.h, after ridesync.h
 bool onNode(uint16_t truck, uint8_t node, uint16_t version, const std::vector<uint8_t>& d);
+void forget(uint16_t net);
 void step(Ped me, uint64_t now);
 void hello();
 bool hangs(uint16_t net);
@@ -2289,18 +2290,24 @@ bool readyVehicleCopy(const Remote& rm) {
            entity_view::exists(rm.ped);
 }
 
+// The mirror uses the low byte. On wrap, skip live claims, including trailers waiting for a hitch.
+uint16_t nextVehicleLocal() {
+    uint16_t local = g_nextLocal;
+    while (g_myVehicles.count(local)) {
+        local = static_cast<uint16_t>(local % 250 + 1);
+        if (local == g_nextLocal) return 0;
+    }
+    g_nextLocal = static_cast<uint16_t>(local % 250 + 1);
+    return local;
+}
+
 bool promoteVehicleCopy(uint16_t net, uint16_t epoch, uint64_t now) {
     auto f = g_remotes.find(net);
     if (f == g_remotes.end() || !readyVehicleCopy(f->second)) return false;
     // Our copy is the vehicle now: simulated here, reported by us.
     Remote& rm = f->second;
-    // A wrapped local number can still name another owned car. Never replace it.
-    uint16_t local = g_nextLocal;
-    while (g_myVehicles.count(local)) {
-        local = static_cast<uint16_t>(local % 250 + 1);
-        if (local == g_nextLocal) return false;
-    }
-    g_nextLocal = static_cast<uint16_t>(local % 250 + 1);
+    const uint16_t local = nextVehicleLocal();
+    if (!local) return false;
     MyVehicle& mv = g_myVehicles[local];
     mv.veh = rm.ped;
     mv.net = net;
@@ -2870,6 +2877,14 @@ void onItem(const Item& it, uint64_t now) {
                 break;  // S13/S14: shared traffic/parked car
             }
             auto mv = g_myVehicles.find(it.local);
+            if (mv == g_myVehicles.end() && it.entityKind == ENTITY_VEHICLE && it.local <= 250) {
+                // A script can delete a parked vehicle before the server answers its claim.
+                Item gone;
+                gone.kind = ITEM_GONE;
+                gone.net = it.net;
+                g_relSend.push(gone);
+                break;
+            }
             if (mv != g_myVehicles.end()) {
                 if (mv->second.net && mv->second.net != it.net) {  // claimed twice (claimAgain): the first answer stands
                     Item gone;
@@ -2929,6 +2944,7 @@ void onItem(const Item& it, uint64_t now) {
         g_vehInfo.erase(it.net);
         g_netOwner.erase(it.net);
         platesync::forget(it.net);
+        towsync::forget(it.net);
         tuningsync::introduce(it.net, false);
         deformationsync::introduce(it.net, false);
         carry::forgetCarrier(it.net);  // even when GONE and a new ENTITY arrive in the same frame
@@ -7993,10 +8009,14 @@ int askScriptCar(const std::string& res, uint64_t model, float x, float y, float
     return queueScriptCar(res, model, x, y, z, heading, false);
 }
 
-int scriptCarResult(const std::string& res, int ticket, Entity* out, bool consume) {
+void shareScriptVehicle(Vehicle veh);
+
+int scriptCarResult(const std::string& res, int ticket, Entity* out, bool consume, bool networked) {
     switch (g_scriptVehicleJobs.poll(ticket, res, *out, consume)) {
     case scriptvehiclejobs::Poll::Pending: return 0;
-    case scriptvehiclejobs::Poll::Ready: return 1;
+    case scriptvehiclejobs::Poll::Ready:
+        if (consume && networked) shareScriptVehicle(*out);
+        return 1;
     case scriptvehiclejobs::Poll::OtherResource: return -1;
     case scriptvehiclejobs::Poll::Missing: break;
     }
@@ -9223,11 +9243,11 @@ void feedMirrorVehicle(uint16_t local, uint64_t model, Pose p, uint64_t now) {
     rm.lastSeen = now;
 }
 
-// `veh` is ours from now on, shared with everyone: the car we got into, or the trailer it tows (towsync.h). Its local number.
+// A script vehicle, a car we got into, or the trailer it tows (towsync.h). Returns its local claim number.
 uint16_t shareVehicle(Vehicle veh, uint64_t now, bool connected) {
+    const uint16_t local = nextVehicleLocal();
+    if (!local) return 0;
     trafficsync::takenByUs(veh);  // one we shared as traffic: that share goes, or it shows twice
-    const uint16_t local = g_nextLocal;
-    g_nextLocal = static_cast<uint16_t>(g_nextLocal % 250 + 1);  // the mirror uses the low 8 bits
     MyVehicle& mv = g_myVehicles[local];
     mv.veh = veh;
     mv.model = vehicleModelOf(veh);
@@ -9236,6 +9256,17 @@ uint16_t shareVehicle(Vehicle veh, uint64_t now, bool connected) {
     ENTITY::SET_ENTITY_AS_MISSION_ENTITY(veh, TRUE, TRUE);
     if (connected) claimAnew(local);
     return local;
+}
+
+// A real trailer can be waiting at a depot before anyone drives or hitches it.
+// A plate load may have yielded long enough for either action to have claimed it already.
+void shareScriptVehicle(Vehicle veh) {
+    if (g_myId < 0 || !veh.valid() || !entity_view::exists(veh) || trainsync::isTrain(veh)) return;
+    for (const auto& [_, mv] : g_myVehicles)
+        if (mv.veh == veh) return;
+    for (const auto& [_, rm] : g_remotes)
+        if (rm.kind == ENTITY_VEHICLE && rm.spawned && rm.ped == veh) return;
+    shareVehicle(veh, nowMs(), true);
 }
 
 // 20 times a second: which vehicle we are in and our vehicles' poses, our weapon and aim, shots,
@@ -9292,10 +9323,12 @@ void sendStage2(Ped me, uint64_t now) {
                     if (mv.veh == veh) local = l;
                 if (!local) {
                     local = shareVehicle(veh, now, connected);
-                    logf("our vehicle %u: model 0x%016llX, seat %d", local, (unsigned long long)g_myVehicles[local].model, seat);
+                    if (local) logf("our vehicle %u: model 0x%016llX, seat %d", local, (unsigned long long)g_myVehicles[local].model, seat);
                 }
-                vnet = g_myVehicles[local].net;
-                mnet = mirrorVehNet(local);
+                if (local) {
+                    vnet = g_myVehicles[local].net;
+                    mnet = mirrorVehNet(local);
+                }
             }
         }
     }

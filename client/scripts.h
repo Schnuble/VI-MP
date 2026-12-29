@@ -66,7 +66,8 @@ struct Env {
     // refused. Its result: 0 still being made, 1 made (in `out`), -1 failed/canceled.
     // The resource owns the request until it consumes the result, including while its plate loads.
     int (*askVehicle)(const std::string& resource, uint64_t model, float x, float y, float z, float heading) = nullptr;
-    int (*vehicleResult)(const std::string& resource, int ticket, Entity* out, bool consume) = nullptr;
+    // Only the final read of a vehicle ticket can request an early network claim.
+    int (*vehicleResult)(const std::string& resource, int ticket, Entity* out, bool consume, bool networked) = nullptr;
     const char* (*getDeformation)(Entity vehicle, std::string& out) = nullptr;
     const char* (*setDeformation)(Entity vehicle, const char* data, size_t size) = nullptr;
     // SetIdleCamEnabled / IsIdleCamEnabled: the camera that circles an idle player (slowmo.h), off unless a resource

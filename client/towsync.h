@@ -24,12 +24,22 @@ constexpr float kArmUp = 1.0f;
 
 // truck -> trailer, as the trucks' nodes say (ours too), and that node's version: counted per truck, as CONTROLS, so a
 // new driver's is newer than the last one's.
-struct Says { uint16_t trailer = 0, version = 0; uint8_t how = tow::kTrailerHitch; };
+struct Says {
+    uint16_t trailer = 0, version = 0;
+    uint8_t how = tow::kTrailerHitch;
+    tow::LandingLegs<Vehicle> legs{};
+};
 std::map<uint16_t, Says> g_says;
 tow::Driver g_driver;
 uint64_t g_nextAt = 0;
 bool g_broken = false;
+bool g_legsBroken = false;
 int g_lines = 0;
+
+void forget(uint16_t net) {
+    g_says.erase(net);
+    if (g_driver.truck == net) g_driver.left();
+}
 
 void fault(const char* what) {
     if (!g_broken) logf("tow: %s faulted (guarded): trailers are not shared", what);
@@ -78,6 +88,17 @@ bool armUp(Vehicle truck) {
         gta::invoke<void>(kArm, truck, kArmUp);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return fault("SET_VEHICLE_TOW_TRUCK_ARM_POSITION"), false; }
+}
+bool hasLegs(Vehicle trailer) {
+    static const uint32_t legs = joaatName("legs");
+    return vimp::gamehost::vehicle_bones({trailer.a, trailer.b}, &legs, 1) != 0;
+}
+bool holdLegs(Says& s, Vehicle trailer, bool look) {
+    __try {
+        if (s.legs.raise(s.how, trailer, look, hasLegs))
+            vimp::gamehost::raise_trailer_legs_this_frame({trailer.a, trailer.b});
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 // Another player is at the wheel of `net`.
 bool playerDrives(uint16_t net) {
@@ -138,7 +159,7 @@ void ours(Ped me, uint64_t now) {
     const tow::Do what = g_driver.step(in, now, changes, say);
     if (what == tow::Do::Share) {
         const uint16_t local = shareVehicle(trailer, now, true);
-        logf("tow: the trailer on our truck %u is our vehicle %u", in.truck, local);
+        if (local) logf("tow: the trailer on our truck %u is our vehicle %u", in.truck, local);
     } else if (what == tow::Do::Ask) {
         const uint16_t net = in.tows ? in.trailer : in.said;
         ask(net);
@@ -183,12 +204,19 @@ void step(Ped me, uint64_t now) {
             it = g_says.erase(it);
             continue;
         }
+        Says& s = it->second;
         ++it;
         if (!trailerNet) continue;
         const Vehicle truck = vehicleFor(truckNet), trailer = vehicleFor(trailerNet);
         if (!truck.valid() || !trailer.valid() || !ENTITY::DOES_ENTITY_EXIST(truck) || !ENTITY::DOES_ENTITY_EXIST(trailer)) continue;
-        if (mine && oursByNet(trailerNet)) continue;  // both ours: the game's own hitch
+        const bool ourTrailer = oursByNet(trailerNet);
+        if (mine && ourTrailer) continue;  // both ours: the game's own hitch
         gta::invoke<void>(kNoHit, truck, trailer, TRUE);
+        // The copies have no physical hitch. Once TOW clears, the game lowers the legs on its own.
+        if (!mine && !ourTrailer && !g_legsBroken && !holdLegs(s, trailer, look)) {
+            logf("tow: raising trailer legs faulted (guarded): leaving the legs to the game");
+            g_legsBroken = true;
+        }
         Vehicle on{};
         if (!look || mine) continue;
         uint8_t how = tow::kTrailerHitch;
@@ -214,6 +242,7 @@ bool onNode(uint16_t truck, uint8_t node, uint16_t version, const std::vector<ui
 void hello() {
     g_says.clear();
     g_driver = tow::Driver{};
+    g_legsBroken = false;
 }
 
 }  // namespace towsync
